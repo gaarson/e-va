@@ -21,7 +21,9 @@ function M.load_images(ctx, dir_path)
     end
     local socket = require("socket")
     local t_load = socket.gettime()
-    local raw_images = utils.load_images_from_dir(dir_path)
+    local max_dim = (ctx.config.IMAGE_CONFIG and ctx.config.IMAGE_CONFIG.max_image_dimension) or 1024
+    local quality = (ctx.config.IMAGE_CONFIG and ctx.config.IMAGE_CONFIG.compression_quality) or 85
+    local raw_images = utils.load_images_from_dir(dir_path, max_dim, quality)
     logger.info(string.format("[IMAGE DIAG] Loaded %d raw images from dir", #raw_images))
     -- Attach dimensions to each image for accurate token estimation
     for _, img in ipairs(raw_images) do
@@ -198,7 +200,7 @@ end
 
 -- ============================================================================
 
-function M.inject_images_into_messages(ctx, messages, tokens_per_byte)
+function M.inject_images_into_messages(ctx, messages)
     if not ctx.images_loaded or #ctx.images == 0 then
         return messages, 0
     end

@@ -177,7 +177,9 @@ function M.compress_image(path, max_dim, quality)
     M._compress_stats.failed = M._compress_stats.failed + 1
     return false, "Both ffmpeg and ImageMagick failed"
 end
-function M.load_images_from_dir(dir_path)
+function M.load_images_from_dir(dir_path, max_dim, quality)
+    max_dim = max_dim or 1024
+    quality = quality or 85
     if not dir_path then return {} end
     logger.info(string.format("[IMAGE DIAG] load_images_from_dir called with dir_path=%s", dir_path))
     local safe_dir = strings.shell_quote(dir_path)
@@ -225,7 +227,7 @@ function M.load_images_from_dir(dir_path)
         local ext = fname:match("%.([^%.]+)$"):lower()
         local mime = mime_map[ext]
         if mime then
-            local comp_ok, comp_msg = M.compress_image(line, 1024, 85)
+            local comp_ok, comp_msg = M.compress_image(line, max_dim, quality)
             if not comp_ok then
                 logger.warn(string.format('[IMAGE COMPRESS FAILED] %s: %s', line, comp_msg))
             end

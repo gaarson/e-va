@@ -79,8 +79,7 @@ function M.build_context(ctx, agent_name, agent_cfg, available_tokens)
         table.insert(messages, { role = role, content = msg.content })
     end
     -- Image injection (OpenAI Format) with deduplication
-    local tokens_per_byte = (ctx.config.IMAGE_CONFIG and ctx.config.IMAGE_CONFIG.tokens_per_base64_byte) or 0.004
-    local messages, total_image_tokens = images.inject_images_into_messages(ctx, messages, tokens_per_byte)
+    local messages, total_image_tokens = images.inject_images_into_messages(ctx, messages)
     -- Fix for API: if last is assistant, add continuation
     if #messages > 1 and messages[#messages].role == "assistant" then
         table.insert(messages, { role = "user", content = ctx.flow_config.command_flow.continuation_prompt })

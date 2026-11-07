@@ -186,28 +186,19 @@ function M.get()
         -- Images are sorted newest-first; oldest are dropped when budget is exceeded.
         -- Reduced to 4MB since compressed images are significantly smaller than originals.
         max_images_base64_bytes = 4 * 1024 * 1024,
-        -- auto_purge_after_turn: When true, M.purge_images() is called after each turn,
-        -- clearing ctx.images, ctx.images_loaded, and ctx.last_sent_image_hashes.
-        -- Default false preserves visual context across turns for continuity.
-        -- For manual purge, call M.purge_images().
-        auto_purge_after_turn = false,
         -- max_image_age_hours: Images older than this (checked via stat mtime in load_images())
         -- are silently skipped during directory scan. Default 168 hours (7 days).
         -- Prevents loading stale screenshots no longer relevant to the current task.
         max_image_age_hours = 168,
-        -- tokens_per_base64_byte: NOTE — this coefficient is currently UNUSED for actual
-        -- token estimation. Actual estimation in inject_images_into_messages() uses the
-        -- OpenAI tile-based model:
-        --   low-res (short side < 768px, both sides <= 2048px) = 85 tokens flat
-        --   high-res = 85 + 170 * num_512x512_tiles (capped at 4x4 = 16 tiles)
-        -- This field exists as a fallback/reserved parameter for future use.
-        tokens_per_base64_byte = 0.004,
         -- max_image_dimension: Maximum pixel dimension for the longest side during compression.
         -- Passed to compress_image() as max_dim. Images exceeding this on any axis are
-        -- resized via ffmpeg (primary) or ImageMagick (fallback). Quality is hardcoded at 60.
+        -- resized via ffmpeg (primary) or ImageMagick (fallback). Quality controlled by compression_quality field.
         -- Files < 200KB or already within bounds are skipped. Value 512px chosen for
         -- aggressive token economy (Option A).
         max_image_dimension = 1024,
+        -- compression_quality: JPEG quality (1-100) used during image compression.
+        -- Passed to compress_image() as the quality parameter. Higher = better quality, larger file.
+        compression_quality = 85,
     }
 
     -- Source .env file early to populate cache for AGENT_DEFAULTS
