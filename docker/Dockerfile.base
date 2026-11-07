@@ -8,7 +8,7 @@ SHELL ["/bin/bash", "-c"]
 RUN apt-get update && apt-get install -y --no-install-recommends \
     tini gosu sudo git curl wget ca-certificates \
     lua5.4 liblua5.4-dev gcc make luarocks \
-    ripgrep dnsutils \
+    ripgrep dnsutils ffmpeg imagemagick \
     libssl-dev \
     libcrypt-dev \
     m4 \
@@ -42,7 +42,7 @@ RUN mkdir -p /opt/e-va/lua_modules && \
     luarocks --lua-version=5.4 install --tree /opt/e-va/lua_modules luassert && \
     luarocks --lua-version=5.4 install --tree /opt/e-va/lua_modules luasocket && \
     luarocks --lua-version=5.4 install --tree /opt/e-va/lua_modules luasystem && \
-    luarocks --lua-version=5.4 install --tree /opt/e-va/lua_modules mediator_lua && \
+    git clone --depth 1 --branch v1.1.2-0 https://github.com/Olivine-Labs/mediator_lua /tmp/mediator_lua && cd /tmp/mediator_lua && luarocks --lua-version=5.4 install --tree /opt/e-va/lua_modules *.rockspec && cd /opt/e-va && rm -rf /tmp/mediator_lua && \
     luarocks --lua-version=5.4 install --tree /opt/e-va/lua_modules penlight && \
     luarocks --lua-version=5.4 install --tree /opt/e-va/lua_modules say && \
     luarocks --lua-version=5.4 install --tree /opt/e-va/lua_modules luaposix
