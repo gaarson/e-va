@@ -115,6 +115,7 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                     elseif cmd.action == "ERROR" then
                         ui.print_error(cmd.message)
                     elseif cmd.action == "MESSAGE" and strings.trim(user_input) ~= "" then
+                        local hist_before = #(ctx.history[target_agent] or {})
                         ctx:add_message(target_agent, "user", user_input)
                         local sig = run_agent_turn_fn(target_agent, config.AGENTS[target_agent], turn, ctx, config, save_state)
                         local auto_loop_count = 0
@@ -129,18 +130,17 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                             end
                             sig = run_agent_turn_fn(target_agent, config.AGENTS[target_agent], turn, ctx, config, save_state)
                         end
-
                         if auto_loop_count >= MAX_AUTO_LOOP then
                             ui.print_warning("Auto-loop limit (" .. MAX_AUTO_LOOP .. ") reached. Resuming user input.")
                         end
                         if sig == "PIPELINE_NEXT_STAGE" then
                             ui.print_warning("Agent requested next stage. Type '/go' to proceed.")
                         elseif sig == "ERROR" then
-                            -- ERROR: LLM failed (including empty response exhaustion).
-                            -- Remove the user message we just added so it doesn't get lost, and prompt again.
-                            ctx:drop_last_message(target_agent)
+                            -- Roll back to the exact history length before the user message was added.
+                            -- drop_last_message() is wrong here: multi-stage may have appended a summary.
+                            local hist_now = ctx.history[target_agent] or {}
+                            while #hist_now > hist_before do table.remove(hist_now) end
                             ui.print_error("Received empty/error response from LLM. Your message was not consumed. Please try again.")
-                            -- Do NOT increment turn, loop back to io.read()
                         elseif sig == nil then
                             -- CONVERSATION (nil): normal chat response, no command executed
                             turn = turn + 1
