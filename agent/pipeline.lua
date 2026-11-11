@@ -40,6 +40,7 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
     end
 
     while current_stage_idx <= #config.PIPELINE and turn < MAX_TURNS do
+        status_server.poll()
         local stage = config.PIPELINE[current_stage_idx]
         logger.info(string.format("\n=== PIPELINE STAGE [%d/%d]: %s ===", current_stage_idx, #config.PIPELINE, tostring(stage.stage)))
         status_server.update_status({
@@ -58,6 +59,7 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
 
         while not stage_complete and turn < MAX_TURNS do
             turn = turn + 1
+            status_server.poll()
 
             if stage.mode == "interactive" then
                 local target_agent = "ARCHITECT"

@@ -191,7 +191,8 @@ function M.start(port)
     end
     M._running = true
     M._cancel_requested = false
-    -- Polling approach: M.poll() is called from the main loop for non-blocking I/O
+    -- Cooperative coroutine model: _server_loop runs in a coroutine, driven by M.poll()
+    M._thread = coroutine.create(_server_loop)
     return true
 end
 --- Poll the server for new connections (call this from main loop)
@@ -235,13 +236,13 @@ end
 --- Stop the status server
 function M.stop()
     M._running = false
+    if M._thread then
+        -- Signal the coroutine to stop (it checks M._running in its loop)
+        M._thread = nil
+    end
     if M._server then
         M._server:close()
         M._server = nil
-    end
-    if M._thread then
-        coroutine.close(M._thread)
-        M._thread = nil
     end
 end
 --- Update status fields
