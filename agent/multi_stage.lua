@@ -314,6 +314,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         local result_summary = ""
         if step.result then
             result_summary = tostring(step.result)
+        if #result_summary > 6000 then result_summary = result_summary:sub(1, 6000) .. '\n...[TRUNCATED - full changes applied to disk]' end
         end
         -- FIX (MS re-creation loop): record executed command for dedup so a re-issued
         -- create_file/patch is blocked on the next turn instead of recreating.

@@ -601,3 +601,79 @@ describe("patcher.apply_patch — Performance tests", function()
         assert(elapsed < 2.0, string.format("Ambiguous detection took %.2fs, should be under 2s", elapsed))
     end)
 end)
+
+describe("patcher.apply_patch — Multi-location diff generation", function()
+    it("should generate correct unified diff when patching multiple locations in one call", function()
+        local original = "local a = 1\nlocal b = 2\nlocal c = 3\nlocal d = 4\nlocal e = 5"
+        -- Patch two different locations: line 1 and line 4
+        local patch = "<<<<<<< SEARCH\nlocal a = 1\n=======\nlocal a = 100\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nlocal d = 4\n=======\nlocal d = 400\n>>>>>>> REPLACE"
+        local ok, new_content, changes, diff_str = patcher.apply_patch(original, patch)
+        assert.are_true(ok)
+        assert.are.equal(2, changes)
+        -- Verify content is correct
+        assert(new_content:find("local a = 100"))
+        assert(new_content:find("local d = 400"))
+        assert(new_content:find("local b = 2"))
+        assert(new_content:find("local c = 3"))
+        -- Verify diff is NOT empty and contains both changes
+        assert(diff_str ~= nil)
+        assert(diff_str ~= "")
+        assert(diff_str:find("-local a = 1", 1, true))
+        assert(diff_str:find("+local a = 100", 1, true))
+        assert(diff_str:find("-local d = 4", 1, true))
+        assert(diff_str:find("+local d = 400", 1, true))
+    end)
+    it("should generate correct unified diff across multiple iterations (simulating multi-stage)", function()
+        -- Simulate what happens in multi-stage: file is patched, then patched again
+        local original = "function init()\n    local x = 1\n    local y = 2\nend\nfunction process()\n    return x + y\nend"
+        -- Iteration 1: change init function
+        local patch1 = "<<<<<<< SEARCH\nfunction init()\n    local x = 1\n    local y = 2\nend\n=======\nfunction init()\n    local x = 10\n    local y = 20\nend\n>>>>>>> REPLACE"
+        local ok1, content_after_1, changes1, diff1 = patcher.apply_patch(original, patch1)
+        assert.are_true(ok1)
+        assert.are.equal(1, changes1)
+        assert(diff1 ~= nil and diff1 ~= "")
+        assert(diff1:find("+    local x = 10", 1, true))
+        -- Iteration 2: change process function (on the ALREADY MODIFIED file)
+        local patch2 = "<<<<<<< SEARCH\nfunction process()\n    return x + y\nend\n=======\nfunction process()\n    return x * y\nend\n>>>>>>> REPLACE"
+        local ok2, content_after_2, changes2, diff2 = patcher.apply_patch(content_after_1, patch2)
+        assert.are_true(ok2)
+        assert.are.equal(1, changes2)
+        assert(diff2 ~= nil and diff2 ~= "")
+        assert(diff2:find("return x * y", 1, true), "diff2 should contain return x * y, got: " .. tostring(diff2))
+        -- Final content should have BOTH changes
+        assert(content_after_2:find("local x = 10"))
+        assert(content_after_2:find("local y = 20"))
+        assert(content_after_2:find("return x * y", 1, true))
+    end)
+    it("should generate non-empty diff when patching beginning, middle, and end of file", function()
+        local original = "HEADER\nline1\nline2\nline3\nline4\nline5\nFOOTER"
+        -- Three patches: beginning, middle, end
+        local patch = "<<<<<<< SEARCH\nHEADER\n=======\nNEW_HEADER\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nline3\n=======\nLINE3_MODIFIED\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nFOOTER\n=======\nNEW_FOOTER\n>>>>>>> REPLACE"
+        local ok, new_content, changes, diff_str = patcher.apply_patch(original, patch)
+        assert.are_true(ok)
+        assert.are.equal(3, changes)
+        -- All three changes present in content
+        assert(new_content:find("NEW_HEADER"))
+        assert(new_content:find("LINE3_MODIFIED"))
+        assert(new_content:find("NEW_FOOTER"))
+        -- Diff is non-empty and shows all changes
+        assert(diff_str ~= nil)
+        assert(diff_str ~= "")
+        assert(#diff_str > 20, "Diff should have substantial content, got: " .. tostring(#diff_str))
+        assert(diff_str:find("+NEW_HEADER", 1, true))
+        assert(diff_str:find("+LINE3_MODIFIED", 1, true))
+        assert(diff_str:find("+NEW_FOOTER", 1, true))
+    end)
+    it("should produce valid diff hunks with correct line numbers for multi-location patch", function()
+        local original = "a\nb\nc\nd\ne\nf\ng\nh"
+        -- Patch line 2 and line 7
+        local patch = "<<<<<<< SEARCH\nb\n=======\nB_CHANGED\n>>>>>>> REPLACE\n<<<<<<< SEARCH\ng\n=======\nG_CHANGED\n>>>>>>> REPLACE"
+        local ok, new_content, changes, diff_str = patcher.apply_patch(original, patch)
+        assert.are_true(ok)
+        assert.are.equal(2, changes)
+        -- Diff should have at least 2 hunk headers (@@ ... @@)
+        local hunk_count = 0
+        for _ in diff_str:gmatch("@@") do hunk_count = hunk_count + 1 end
+        assert(hunk_count >= 4, "Expected at least 4 @@ markers (2 hunks), got " .. tostring(hunk_count))
+    end)
+end)

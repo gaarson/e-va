@@ -18,6 +18,7 @@ function M.new(ctx, agent_name, opts)
         intent_raw        = nil,
         payload           = nil,
         last_result       = nil,
+        execution_results = {},
         review            = nil,
         corrections       = {},
         iteration         = 0,
@@ -98,8 +99,9 @@ function M:parse_review(text)
             return nil, "VERDICT is REVISE but CORRECTION block is empty."
         end
     end
+    local partial_criteria = parsers.extract_field(block, "PARTIAL_CRITERIA")
 
-    return { verdict = verdict, correction = correction, raw = utils.trim(block), partial_passed = verdict == "PARTIAL" }, nil
+    return { verdict = verdict, correction = correction, raw = utils.trim(block), partial_passed = verdict == "PARTIAL", partial_criteria = (partial_criteria ~= "" and partial_criteria) or nil }, nil
 end
 
 
@@ -163,7 +165,13 @@ function M:build_generate_system_context()
         local intent_text = self.intent_raw or ''
         local task_text = self.task or ''
         local file_path = norm_file_path
-        for path, file_content in pairs(kb) do
+        local sorted_keys = {}
+        for path in pairs(kb) do
+            sorted_keys[#sorted_keys + 1] = path
+        end
+        table.sort(sorted_keys)
+        for _, path in ipairs(sorted_keys) do
+            local file_content = kb[path]
             if total_len < max_context_chars then
                 local is_relevant = false
                 if intent_text:find(path, 1, true) then
@@ -388,6 +396,9 @@ function M:feed_response(llm_response)
         local chars_per_token = (self.ctx.config.LIMITS and self.ctx.config.LIMITS.CHARS_PER_TOKEN) or 3.5
         tokens_used = math.floor(#llm_response / chars_per_token)
     end
+    if not llm_response or utils.trim(llm_response) == "" then
+        return { stage = "error", message = "Empty LLM response received." }
+    end
     if self.state == states.STATES.INTENT_DRAFT then
         self.total_tokens_used = self.total_tokens_used + tokens_used
         local intent, err = self:parse_intent(llm_response)
@@ -460,7 +471,7 @@ function M:feed_response(llm_response)
                 self.total_tokens_used, budget, self.budget_mode
             ))
             self.state = states.STATES.APPROVED
-            return { stage = "done", result = self.last_result, iterations = self.iteration, forced_approval = true }
+            return { stage = "done", result = self:get_accumulated_result(), iterations = self.iteration, forced_approval = true }
         end
 
         local review, err = self:parse_review(llm_response)
@@ -502,7 +513,7 @@ function M:feed_response(llm_response)
 
         if self.review.verdict == "APPROVE" then
             self.state = states.STATES.APPROVED
-            return { stage = "done", result = self.last_result, iterations = self.iteration }
+            return { stage = "done", result = self:get_accumulated_result(), iterations = self.iteration }
         end
         if self.review.verdict == "PARTIAL" then
             -- Partial approval: log which parts passed, treat as REVISE for the failed parts
@@ -512,9 +523,8 @@ function M:feed_response(llm_response)
                 -- If we've exhausted iterations, force-approve the partial result
                 logger.warn("[MULTI-STAGE] Partial approval with max iterations reached. Force-approving partial result.")
                 self.state = states.STATES.APPROVED
-                return { stage = "done", result = self.last_result, iterations = self.iteration, partial_approval = true }
+                return { stage = "done", result = self:get_accumulated_result(), iterations = self.iteration, partial_approval = true }
             end
-            self.corrections[#self.corrections + 1] = self.review.correction
             self.intent_raw = self:_merge_correction(self.review.correction)
             self.state = states.STATES.REVISING
             self.iteration = self.iteration + 1
@@ -533,7 +543,6 @@ function M:feed_response(llm_response)
                 }
             end
 
-            self.corrections[#self.corrections + 1] = self.review.correction
             self.intent_raw = self:_merge_correction(self.review.correction)
             self.state      = states.STATES.REVISING
             self.iteration  = self.iteration + 1
@@ -589,6 +598,7 @@ function M:feed_execution_result(output)
     end
 
     self.last_result = enriched_result
+    table.insert(self.execution_results, enriched_result)
     -- FIX #6: Track tool failures for feedback in generate prompt
     local has_failure = (signal_str:find('FAILURE') ~= nil) or (output_str:find('%[PATCH FAILED%]') ~= nil) or (output_str:find('%[ERROR%]') ~= nil) or (output_str:find('%[DISK ERROR%]') ~= nil)
     if has_failure then
@@ -641,6 +651,12 @@ function M:_merge_correction(correction)
 end
 
 
+function M:get_accumulated_result()
+    if #self.execution_results == 0 then
+        return self.last_result or ''
+    end
+    return table.concat(self.execution_results, '\n\n--- ITERATION BOUNDARY ---\n\n')
+end
 function M:reset()
     self.state        = states.STATES.IDLE
     self.task         = nil
@@ -648,6 +664,7 @@ function M:reset()
     self.intent_raw   = nil
     self.payload      = nil
     self.last_result  = nil
+    self.execution_results = {}
     self.review       = nil
     self.corrections  = {}
     self.iteration    = 0

@@ -79,7 +79,8 @@ local function register(registry)
         if w_ok then
             ctx:add_file(rel_path, file_content)
             ctx.file_states[rel_path] = "RECENTLY_MODIFIED"
-            return { output = string.format("\n[SUCCESS]: Created file %s (%d bytes).", rel_path, #file_content), signal = "MUTATION_SUCCESS" }
+            local preview = #file_content > 4000 and (file_content:sub(1, 4000) .. '\n...[truncated]') or file_content
+            return { output = string.format("\n[SUCCESS]: Created file %s (%d bytes).\n\n--- FILE CONTENT ---\n%s", rel_path, #file_content, preview), signal = "MUTATION_SUCCESS" }
         else
             return { output = "\n[DISK ERROR]: " .. tostring(w_err) }
         end
