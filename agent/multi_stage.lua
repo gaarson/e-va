@@ -130,7 +130,7 @@ local function strategy_final_context_reduction(state)
     end
     return nil, new_messages, e
 end
--- Dispatcher: tries strategies in order until one succeeds
+-- Dispatcher: only APPLICABLE strategies consume the attempt budget.
 function M.recover_from_empty_response(ctx, agent_name, agent_cfg, config, messages, err, response_data, failure_reason, deps)
     local state = {
         ctx = ctx,
@@ -144,43 +144,44 @@ function M.recover_from_empty_response(ctx, agent_name, agent_cfg, config, messa
         attempt = 0,
         max_attempts = 3,
         pruned_count = 0,
-        -- Inject dependencies
         logger = deps.logger,
         utils = deps.utils,
         llm = deps.llm,
         context_optimizer = deps.context_optimizer,
         optimizer = deps.optimizer,
     }
-    -- Specific strategies first (matched to failure_reason), then universal fallbacks
+    -- Each entry declares WHEN it applies. Non-applicable strategies are skipped
+    -- entirely and must NOT increment state.attempt.
     local specific_strategies = {
-        strategy_context_overflow,
-        strategy_model_refusal,
-        strategy_network_timeout,
-        strategy_blind_retry,
+        { fn = strategy_context_overflow, reasons = { CONTEXT_OVERFLOW = true } },
+        { fn = strategy_model_refusal,    reasons = { MODEL_REFUSAL = true } },
+        { fn = strategy_network_timeout,  reasons = { NETWORK_TIMEOUT = true } },
+        { fn = strategy_blind_retry,      reasons = { SERVER_DONE_IMMEDIATE = true, UNKNOWN = true } },
     }
     local fallback_strategies = {
         strategy_smart_continuation,
         strategy_final_context_reduction,
     }
-    -- Phase 1: Try the strategy matching the failure reason
-    for _, fn in ipairs(specific_strategies) do
+    local function try(fn)
         state.attempt = state.attempt + 1
-        if state.attempt > state.max_attempts then break end
         local content, new_msgs, new_err = fn(state)
         if content and deps.utils.trim(content) ~= "" then
             deps.logger.info(string.format("[EMPTY RESPONSE] Recovery successful after %d attempt(s)!", state.attempt))
-            return content, new_msgs, new_err
+            return true, content, new_msgs, new_err
+        end
+        return false
+    end
+    for _, s in ipairs(specific_strategies) do
+        if s.reasons[state.failure_reason] then
+            if state.attempt >= state.max_attempts then break end
+            local ok, content, new_msgs, new_err = try(s.fn)
+            if ok then return content, new_msgs, new_err end
         end
     end
-    -- Phase 2: Universal fallbacks
     for _, fn in ipairs(fallback_strategies) do
-        state.attempt = state.attempt + 1
-        if state.attempt > state.max_attempts then break end
-        local content, new_msgs, new_err = fn(state)
-        if content and deps.utils.trim(content) ~= "" then
-            deps.logger.info(string.format("[EMPTY RESPONSE] Recovery successful after %d attempt(s)!", state.attempt))
-            return content, new_msgs, new_err
-        end
+        if state.attempt >= state.max_attempts then break end
+        local ok, content, new_msgs, new_err = try(fn)
+        if ok then return content, new_msgs, new_err end
     end
     return nil, messages, err
 end
