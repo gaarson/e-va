@@ -3,6 +3,14 @@ local strings = require("utils.strings")
 local CHUNK_SIZE = 65536
 local MAX_FILE_SIZE = 8192 * 8192
 local M = {}
+function M.file_exists(path)
+    local f = io.open(path, "rb")
+    if f then
+        f:close()
+        return true
+    end
+    return false
+end
 function M.copy_file(src, dest)
     local input, err = io.open(src, "rb")
     if not input then return false, "Src open failed: " .. tostring(err) end

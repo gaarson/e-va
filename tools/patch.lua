@@ -15,7 +15,19 @@ local PATCH_MANIFEST = {
         end
         return true, nil
     end,
-
+    classify = function(output)
+        if not output then return true, nil end
+        if output:find("[PATCH FAILED]", 1, true) then
+            return false, 'Patch failed to apply'
+        end
+        if output:find("[DISK ERROR]", 1, true) then
+            return false, 'Disk error during patch'
+        end
+        if output:find("[ERROR]", 1, true) and not output:find("[SUCCESS]", 1, true) then
+            return false, 'Patch execution error'
+        end
+        return true, nil
+    end,
     generate_hint = [[
 PAYLOAD FORMAT FOR `patch`:
 Output ONLY SEARCH/REPLACE diff blocks. DO NOT include the file path.

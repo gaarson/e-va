@@ -86,7 +86,10 @@ end
 local function strategy_smart_continuation(state)
     state.logger.info(string.format("[RECOVERY %d/%d] Generating smart continuation prompt...", state.attempt, state.max_attempts))
     local msgs = M.deep_copy_table(state.messages)
-    local smart_prompt = state.optimizer.generate_continuation_prompt(state.ctx, state.config)
+    local smart_prompt
+    if state.optimizer and type(state.optimizer.generate_continuation_prompt) == "function" then
+        smart_prompt = state.optimizer.generate_continuation_prompt(state.ctx, state.config)
+    end
     if smart_prompt then
         state.logger.info("[SMART CONTINUATION] Using optimizer-generated prompt: " .. smart_prompt:sub(1, 80) .. "...")
         table.insert(msgs, { role = "user", content = smart_prompt })
@@ -236,7 +239,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
       step = { stage = "error", message = "Cancelled via status server" }
       break
     end
-    if step.stage == "intent" or step.stage == "generate" or step.stage == "review" or step.stage == "intent_validate" then
+    if step.stage == "intent" or step.stage == "generate" or step.stage == "review" then
       -- Worker context goes into the APPEND-ONLY tail, never into the system prompt.
       -- Identical consecutive contexts are skipped to avoid needless token growth.
       if step.system_context and step.system_context ~= last_worker_context then

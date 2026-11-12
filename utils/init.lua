@@ -19,6 +19,7 @@ M.deep_merge = config.deep_merge
 M.load_config = config.load_config
 M.apply_agent_defaults = config.apply_agent_defaults
 -- Re-export file_io functions
+M.file_exists = file_io.file_exists
 M.copy_file = file_io.copy_file
 M.read_file_range = file_io.read_file_range
 M.write_file = file_io.write_file

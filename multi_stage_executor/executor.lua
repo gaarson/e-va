@@ -25,6 +25,7 @@ function M.new(ctx, agent_name, opts)
         max_iterations    = opts.max_iterations or 3,
         total_tokens_used = 0,
         max_tokens_per_task = opts.max_tokens_per_task or 32000,
+        max_context_chars   = opts.max_context_chars or 16000,
         budget_mode       = opts.budget_mode or "adaptive",
         file_path         = opts.file_path or nil,
         project_context   = nil,
@@ -157,7 +158,7 @@ function M:build_generate_system_context()
     end
     -- Build context block from knowledge_base (relevant source files)
     local context_block = ''
-    local max_context_chars = 16000
+    local max_context_chars = self.max_context_chars
     local collected = {}
     local total_len = 0
     if self.ctx and self.ctx.knowledge_base then
@@ -414,22 +415,7 @@ function M:feed_response(llm_response)
         return { stage = "generate", system_context = self:build_generate_system_context(), prompt = self:build_generate_user_message() }
     end
 
-    -- FIX #2: Handle intent validation response
-    if self.state == states.STATES.INTENT_READY and self.pending_intent_validation then
-        self.total_tokens_used = self.total_tokens_used + tokens_used
-        self.pending_intent_validation = false
-        local upper_resp = (llm_response or ""):upper()
-        if upper_resp:find("^%s*CONFIRM") then
-            logger.info("[MULTI-STAGE] Intent validated: CONFIRM")
-            return { stage = "generate", system_context = self:build_generate_system_context(), prompt = self:build_generate_user_message() }
-        end
-        local correction = llm_response:match("CORRECTION:%s*(.*)")
-        if correction and utils.trim(correction) ~= "" then
-            logger.info(string.format("[MULTI-STAGE] Intent corrections: %s", utils.trim(correction):sub(1, 200)))
-            self.intent_raw = self.intent_raw .. "\n\n[INTENT VALIDATION] " .. utils.trim(correction):sub(1, 300)
-        end
-        return { stage = "generate", system_context = self:build_generate_system_context(), prompt = self:build_generate_user_message() }
-    end
+
     if self.state == states.STATES.INTENT_READY or self.state == states.STATES.REVISING then
         self.total_tokens_used = self.total_tokens_used + tokens_used
         self.payload = parsers.sanitize_payload(llm_response)
@@ -600,7 +586,17 @@ function M:feed_execution_result(output)
     self.last_result = enriched_result
     table.insert(self.execution_results, enriched_result)
     -- FIX #6: Track tool failures for feedback in generate prompt
-    local has_failure = (signal_str:find('FAILURE') ~= nil) or (output_str:find('%[PATCH FAILED%]') ~= nil) or (output_str:find('%[ERROR%]') ~= nil) or (output_str:find('%[DISK ERROR%]') ~= nil)
+    local signal_failure = signal_str:find('FAILURE') ~= nil
+    local has_failure
+    if tool and tool.manifest and tool.manifest.classify then
+        local ok, _err = tool.manifest.classify(output_str)
+        has_failure = signal_failure or (not ok)
+    else
+        has_failure = signal_failure
+            or output_str:find('%[PATCH FAILED%]') ~= nil
+            or output_str:find('%[ERROR%]') ~= nil
+            or output_str:find('%[DISK ERROR%]') ~= nil
+    end
     if has_failure then
         self.tool_failures[tool_name] = (self.tool_failures[tool_name] or 0) + 1
         logger.info(string.format("[MULTI-STAGE] Tool failure detected for '%s' (count: %d)", tool_name, self.tool_failures[tool_name]))
