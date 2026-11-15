@@ -170,147 +170,171 @@ function M.recover_from_empty_response(ctx, agent_name, agent_cfg, config, messa
     return nil, messages, err
 end
 -- ============================================================================
--- MULTI-STAGE EPISODE RUNNER
---
--- KV-CACHE CONTRACT (do not break without updating __tests__/test_ms_kv.lua):
---   1. prefix is built ONCE and is NEVER mutated or substituted.
---   2. Every stage prompt / response / observation is APPENDED to tail.
---   3. No per-stage system prompt, no chat_template_kwargs toggling mid-episode
---      (toggling changes the rendered chat template and invalidates the cache).
---   4. On exit the agent history is truncated back to the checkpoint and exactly
---      ONE summary message is appended.
+-- [MSV2:runner-v2] MULTI-STAGE EPISODE RUNNER
+-- KV CONTRACT (tests: __tests__/test_ms_kv.lua, agent/__tests__/test_multi_stage_kv_cache.lua):
+--   1. prefix built ONCE (or reused from turn.lua) and NEVER mutated.
+--   2. Everything else is APPENDED to tail.
+--   3. No chat_template_kwargs toggling mid-episode.
+--   4. Exit = truncate history to checkpoint + exactly ONE summary message.
 -- ============================================================================
 local WORKER_MODE_NOTICE = [[
 [WORKER MODE - MULTI-STAGE EPISODE]
 You are now inside an isolated worker episode. The global tool-invocation rules
 (||| COMMAND ||| markers, one command per turn) DO NOT apply to the messages below.
-Each following message defines one stage (INTENT / GENERATE / REVIEW) and its own
-output format. Follow ONLY the format requested by the latest stage message.
+Each following message defines one stage and its own output format.
+Follow ONLY the format requested by the latest stage message.
 Never emit ||| COMMAND ||| markers inside this episode.]]
-function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg, label, skip_intent, intent_params, ctx, config, deps)
-  label = label or "MULTI-STAGE"
-  local status_server = require("status_server")
-  local history = ctx.history[agent_name] or {}
-  local checkpoint = #history
-  local limits = config.LIMITS
-  local available_tokens = limits.MAX_CONTEXT - limits.RESERVED_OUTPUT - limits.SYSTEM_PROMPT_ESTIMATE
-  local context_data = ctx:build_context(agent_name, agent_cfg, available_tokens)
-  -- Immutable prefix: byte-identical across EVERY LLM call of this episode.
-  local prefix = context_data.messages
-  local prefix_len = #prefix
-  local tail = {}
-  local last_worker_context = nil
-  local llm_calls = 0
-  table.insert(tail, { role = "user", content = WORKER_MODE_NOTICE })
-  local step
-  if skip_intent and intent_params then
-    step = multi_exec:start_task_with_intent(
-      last_user_msg,
-      ctx.file_tree or "",
-      intent_params.tool_name,
-      intent_params.payload_hint,
-      intent_params.success_criteria,
-      intent_params.file_path
-    )
-  else
-    step = multi_exec:start_task(last_user_msg, ctx.file_tree or "")
-  end
-  while step.stage ~= "done" and step.stage ~= "error" do
-    if status_server.is_cancel_requested() then
-      step = { stage = "error", message = "Cancelled via status server" }
-      break
-    end
-    if step.stage == "intent" or step.stage == "generate" or step.stage == "review" then
-      -- Worker context goes into the APPEND-ONLY tail, never into the system prompt.
-      -- Identical consecutive contexts are skipped to avoid needless token growth.
-      if step.system_context and step.system_context ~= last_worker_context then
-        table.insert(tail, { role = "user", content = "<worker_context>\n" .. step.system_context .. "\n</worker_context>" })
-        last_worker_context = step.system_context
-      end
-      table.insert(tail, { role = "user", content = step.prompt })
-      local full_messages = {}
-      for i = 1, prefix_len do full_messages[i] = prefix[i] end
-      for i = 1, #tail do full_messages[#full_messages + 1] = tail[i] end
-      deps.logger.info(string.format("[%s %s] LLM call #%d (prefix=%d msgs cached, tail=%d msgs)",
-        label, step.stage, llm_calls + 1, prefix_len, #tail))
-      ui.print_ai_prompt(agent_name, step.stage)
-      local printer = deps.utils.stream_token_printer(agent_cfg)
-      local response_data, err = deps.llm.send_request(agent_cfg, full_messages, { on_token = printer })
-      deps.utils.flush_stream_buffer(printer)
-      llm_calls = llm_calls + 1
-      if not response_data then
-        deps.logger.error(string.format("[%s] FATAL: Network unreachable.", label), err)
-        step = { stage = "error", message = "Network error" }
-        break
-      end
-      local content = ""
-      if response_data.choices and response_data.choices[1] and response_data.choices[1].message then
-        content = response_data.choices[1].message.content or ""
-      end
-      table.insert(tail, { role = "assistant", content = content })
-      step = multi_exec:feed_response(content)
-      if multi_exec.save_state then multi_exec:save_state() end
-    elseif step.stage == "execute" then
-      deps.logger.info(string.format("[%s EXECUTE] Tool: %s", label, step.tool))
-      local execution_timeout = (agent_cfg.multi_stage_execution_timeout or 120)
-      local ok, res = pcall(function()
-        local start_time = socket.gettime()
-        local cmd = step.tool .. ":" .. step.payload
-        local result = deps.registry.execute(cmd, ctx, agent_name)
-        local elapsed = socket.gettime() - start_time
-        if elapsed > execution_timeout then
-          deps.logger.warn(string.format("[%s EXECUTE] Tool '%s' took %.1fs (threshold: %ds)",
-            label, step.tool, elapsed, execution_timeout))
+local function _stage_request(deps, agent_cfg, full_messages, agent_name, stage_label)
+    local printer = deps.utils.stream_token_printer(agent_cfg)
+    local rd, err = deps.llm.send_request(agent_cfg, full_messages, { on_token = printer })
+    deps.utils.flush_stream_buffer(printer)
+    return rd, err
+end
+-- Returns content, response_data or nil,abort_reason
+local function _stage_call(deps, agent_cfg, full_messages, agent_name, label, stage, status_server)
+    local max_tries = 2
+    for attempt = 1, max_tries do
+        status_server.poll()
+        if status_server.is_cancel_requested() then return nil, nil, "Cancelled via status server" end
+        local rd, err = _stage_request(deps, agent_cfg, full_messages, agent_name, stage)
+        if not rd then
+            deps.logger.warn(string.format("[%s %s] network error (try %d/%d): %s", label, stage, attempt, max_tries, tostring(err)))
+            if attempt == max_tries then return nil, nil, "Network error" end
+            socket.sleep(2)
+        else
+            if rd.interrupted then return nil, nil, "Interrupted by user" end
+            local content = ""
+            if rd.choices and rd.choices[1] and rd.choices[1].message then
+                content = rd.choices[1].message.content or ""
+            end
+            if rd.finish_reason == "length" then
+                deps.logger.warn(string.format("[%s %s] truncated response (try %d/%d)", label, stage, attempt, max_tries))
+                if attempt == max_tries then return nil, nil, "Truncated response (max_tokens)" end
+            elseif deps.utils.trim(content) == "" then
+                deps.logger.warn(string.format("[%s %s] empty response (try %d/%d)", label, stage, attempt, max_tries))
+                if attempt == max_tries then return nil, nil, "Empty LLM response" end
+                socket.sleep(1)
+            else
+                return content, rd, nil
+            end
         end
-        return result
-      end)
-      if not ok then
-        deps.logger.error(string.format("[%s EXECUTE] Tool execution failed: %s", label, tostring(res)))
-        step = multi_exec:feed_execution_result("[EXECUTION ERROR]: " .. tostring(res))
-      else
-        step = multi_exec:feed_execution_result(res)
-        if multi_exec.save_state then multi_exec:save_state() end
-      end
+    end
+    return nil, nil, "Stage retries exhausted"
+end
+function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg, label, skip_intent, intent_params, ctx, config, deps, prefix_messages)
+    label = label or "MULTI-STAGE"
+    local status_server = require("status_server")
+    local tool_registry = require("tool_registry")
+    local history = ctx.history[agent_name] or {}
+    local checkpoint = #history
+    -- [MSV2:prefix-reuse] reuse the exact messages of the last main-lane request when provided
+    local prefix
+    if prefix_messages and #prefix_messages > 0 then
+        prefix = prefix_messages
     else
-      step = { stage = "error", message = "Unknown stage: " .. tostring(step.stage) }
+        local limits = config.LIMITS
+        local available_tokens = limits.MAX_CONTEXT - limits.RESERVED_OUTPUT - limits.SYSTEM_PROMPT_ESTIMATE
+        prefix = ctx:build_context(agent_name, agent_cfg, available_tokens).messages
     end
-  end
-  -- === ROLLBACK: truncate history to checkpoint, leave exactly ONE summary ===
-  while #history > checkpoint do
-    table.remove(history)
-  end
-  if step.stage == "done" then
-    deps.logger.info(string.format("[%s] Completed in %d iterations, %d LLM calls. Rolling back to checkpoint.",
-      label, step.iterations or 0, llm_calls))
-    local tool_name = multi_exec.intent and multi_exec.intent.TOOL or "unknown"
-    local result_summary = ""
-    if step.result then
-      result_summary = tostring(step.result)
-      if #result_summary > 6000 then
-        result_summary = result_summary:sub(1, 6000) .. '\n...[TRUNCATED - full changes applied to disk]'
-      end
+    local prefix_len = #prefix
+    local tail = {}
+    local last_worker_context = nil
+    local llm_calls = 0
+    local last_executed_cmd = nil
+    table.insert(tail, { role = "user", content = WORKER_MODE_NOTICE })
+    local profile = (intent_params and intent_params.profile) or {}
+    local tool_name0 = (intent_params and intent_params.tool_name) or (multi_exec.intent and multi_exec.intent.TOOL) or "unknown"
+    local manifest0 = tool_registry.get_manifest(tool_name0)
+    local ms0 = manifest0 and manifest0.ms or {}
+    local step
+    if skip_intent and intent_params then
+        step = multi_exec:start_task_with_intent(last_user_msg, ctx.file_tree or "",
+            intent_params.tool_name, intent_params.payload_hint, intent_params.success_criteria, intent_params.file_path)
+    else
+        step = multi_exec:start_task(last_user_msg, ctx.file_tree or "")
     end
-    local ms_cmd_str = tool_name
-    if multi_exec.file_path and multi_exec.file_path ~= "" then
-      ms_cmd_str = tool_name .. ":" .. multi_exec.file_path
+    local abort_reason = nil
+    while step.stage ~= "done" and step.stage ~= "error" do
+        status_server.poll()
+        if status_server.is_cancel_requested() then abort_reason = "Cancelled via status server"; break end
+        if step.stage == "intent" or step.stage == "generate" or step.stage == "review" then
+            if step.system_context and step.system_context ~= last_worker_context then
+                table.insert(tail, { role = "user", content = "<worker_context>\n" .. step.system_context .. "\n</worker_context>" })
+                last_worker_context = step.system_context
+            end
+            table.insert(tail, { role = "user", content = step.prompt })
+            local full_messages = {}
+            for i = 1, prefix_len do full_messages[i] = prefix[i] end
+            for i = 1, #tail do full_messages[#full_messages + 1] = tail[i] end
+            deps.logger.info(string.format("[%s %s] LLM call #%d (prefix=%d msgs, tail=%d msgs)", label, step.stage, llm_calls + 1, prefix_len, #tail))
+            ui.print_ai_prompt(agent_name, step.stage)
+            local content, rd, why = _stage_call(deps, agent_cfg, full_messages, agent_name, label, step.stage, status_server)
+            llm_calls = llm_calls + 1
+            if not content then abort_reason = why; break end
+            if rd and rd.usage and multi_exec.account_usage then
+                multi_exec:account_usage(rd.usage.prompt_tokens, rd.usage.completion_tokens)
+            end
+            table.insert(tail, { role = "assistant", content = content })
+            step = multi_exec:feed_response(content)
+            if multi_exec.save_state then multi_exec:save_state() end
+        elseif step.stage == "execute" then
+            deps.logger.info(string.format("[%s EXECUTE] Tool: %s", label, step.tool))
+            last_executed_cmd = step.tool .. ":" .. step.payload
+            local execution_timeout = (agent_cfg.multi_stage_execution_timeout or 120)
+            local ok, res = pcall(function()
+                local start_time = socket.gettime()
+                local result = deps.registry.execute(last_executed_cmd, ctx, agent_name)
+                local elapsed = socket.gettime() - start_time
+                if elapsed > execution_timeout then
+                    deps.logger.warn(string.format("[%s EXECUTE] Tool '%s' took %.1fs (threshold: %ds)", label, step.tool, elapsed, execution_timeout))
+                end
+                return result
+            end)
+            if not ok then
+                deps.logger.error(string.format("[%s EXECUTE] Tool execution failed: %s", label, tostring(res)))
+                step = multi_exec:feed_execution_result({ output = "[EXECUTION ERROR]: " .. tostring(res), signal = "ERROR" })
+            else
+                step = multi_exec:feed_execution_result(res)
+                if multi_exec.save_state then multi_exec:save_state() end
+            end
+        else
+            abort_reason = "Unknown stage: " .. tostring(step.stage)
+            break
+        end
     end
-    if ctx.add_executed_command then
-      ctx:add_executed_command(ms_cmd_str)
+    if abort_reason then step = { stage = "error", message = abort_reason } end
+    -- === ROLLBACK ===
+    while #history > checkpoint do table.remove(history) end
+    local tool_name = multi_exec.intent and multi_exec.intent.TOOL or tool_name0
+    if step.stage == "done" then
+        deps.logger.info(string.format("[%s] Completed in %d iterations, %d LLM calls.", label, step.iterations or 0, llm_calls))
+        local result_summary = tostring(step.result or "")
+        if #result_summary > 6000 then
+            result_summary = result_summary:sub(1, 6000) .. '\n...[TRUNCATED - full transcript on disk]'
+        end
+        -- [MSV2:dedup-record] policy-aware recording (scoped markers added in TASK 10)
+        local dedup_policy = profile.dedup or ms0.dedup or "exact"
+        if dedup_policy ~= "none" and last_executed_cmd and ctx.add_executed_command then
+            ctx:add_executed_command(last_executed_cmd)
+        end
+        local status_line
+        if step.unfinished then
+            status_line = "STATUS: PARTIAL/UNFINISHED (budget or iteration limit). Verify the result before relying on it. DO NOT REPEAT THIS OPERATION blindly."
+        elseif profile.read_only or ms0.read_only then
+            status_line = "OPERATION COMPLETED SUCCESSFULLY. DO NOT REPEAT THIS OPERATION."
+        else
+            status_line = "CHANGE HAS BEEN APPLIED TO DISK SUCCESSFULLY. DO NOT REPEAT THIS OPERATION."
+        end
+        ctx:add_message(agent_name, "system", string.format(
+            "[MULTI-STAGE RESULT] Tool: %s. Iterations: %d.\n%s\n%s",
+            tool_name, step.iterations or 0, status_line, result_summary))
+        if multi_exec.save_state then multi_exec:save_state() end
+        return "AUTO_LOOP"
+    else
+        deps.logger.error(string.format("[%s] Error: %s. Rolling back to checkpoint.", label, tostring(step.message)))
+        ctx:add_message(agent_name, "system", string.format(
+            "[MULTI-STAGE ERROR] Tool: %s. Failed: %s", tool_name, tostring(step.message)))
+        return "ERROR"
     end
-    ctx:add_message(agent_name, "system", string.format(
-      "[MULTI-STAGE RESULT] Tool: %s. Iterations: %d.\nCHANGE HAS BEEN APPLIED TO DISK SUCCESSFULLY. DO NOT REPEAT THIS OPERATION.\n%s",
-      tool_name, step.iterations or 0, result_summary
-    ))
-    multi_exec:save_state()
-    return "AUTO_LOOP"
-  else
-    deps.logger.error(string.format("[%s] Error: %s. Rolling back to checkpoint.", label, tostring(step.message)))
-    local tool_name = multi_exec.intent and multi_exec.intent.TOOL or "unknown"
-    ctx:add_message(agent_name, "system", string.format(
-      "[MULTI-STAGE ERROR] Tool: %s. Failed: %s",
-      tool_name, tostring(step.message)
-    ))
-    return "ERROR"
-  end
 end
 return M

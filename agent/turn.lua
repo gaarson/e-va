@@ -237,7 +237,8 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
                     routed.label,
                     true,
                     routed.intent_params,
-                    ctx, config, deps
+                    ctx, config, deps,
+                    messages -- [MSV2:prefix-reuse] byte-identical to the request just processed
                 )
             end
         end
