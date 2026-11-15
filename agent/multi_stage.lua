@@ -210,6 +210,16 @@ local function _stage_call(deps, agent_cfg, full_messages, agent_name, label, st
             if rd.finish_reason == "length" then
                 deps.logger.warn(string.format("[%s %s] truncated response (try %d/%d)", label, stage, attempt, max_tries))
                 if attempt == max_tries then return nil, nil, "Truncated response (max_tokens)" end
+                -- [MSV3:length-recover] sampling-only bump; KV-safe (no chat template change)
+                local p = agent_cfg.params
+                if p then
+                  local cur = p.max_tokens or 4096
+                  local cap = agent_cfg.multi_stage_max_tokens_cap or 32768
+                  if cur < cap then
+                    p.max_tokens = math.min(cur * 2, cap)
+                    deps.logger.info(string.format("[%s] length-recover: max_tokens bumped to %d", label, p.max_tokens))
+                  end
+                end
             elseif deps.utils.trim(content) == "" then
                 deps.logger.warn(string.format("[%s %s] empty response (try %d/%d)", label, stage, attempt, max_tries))
                 if attempt == max_tries then return nil, nil, "Empty LLM response" end
@@ -262,6 +272,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     local step
     local readonly_mode = (profile.read_only or ms0.read_only) and skip_intent and intent_params
         and intent_params.initial_payload and multi_exec.start_readonly
+    multi_exec.episode_policy = profile.policy or ms0.policy or {} -- [MSV3:retry-policy]
     if readonly_mode then
         -- [MSV3:ro-bare] empty args on an MCP child would hit lazy-docs; use {} instead
         local ro_payload = intent_params.initial_payload
@@ -276,6 +287,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         step = multi_exec:start_task(last_user_msg, ctx.file_tree or "")
     end
     local abort_reason = nil
+    local saved_max_tokens = agent_cfg.params and agent_cfg.params.max_tokens -- [MSV3:length-recover]
     while step.stage ~= "done" and step.stage ~= "error" do
         status_server.poll()
         if status_server.is_cancel_requested() then abort_reason = "Cancelled via status server"; break end
@@ -352,6 +364,9 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
                     break
                 end
             end
+            -- [MSV3:docs-clean] worker already has generate_hint; skip first-call docs noise
+            ctx._tools_first_call_seen = ctx._tools_first_call_seen or {}
+            ctx._tools_first_call_seen[step.tool] = true
             local execution_timeout = (agent_cfg.multi_stage_execution_timeout or 120)
             local ok, res = pcall(function()
                 local start_time = socket.gettime()
@@ -433,6 +448,10 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         end
     end
     if abort_reason then step = { stage = "error", message = abort_reason } end
+    -- [MSV3:length-recover] restore sampling params after the episode
+    if agent_cfg.params and saved_max_tokens then
+      agent_cfg.params.max_tokens = saved_max_tokens
+    end
     -- === ROLLBACK ===
     while #history > checkpoint do table.remove(history) end
     local tool_name = multi_exec.intent and multi_exec.intent.TOOL or tool_name0

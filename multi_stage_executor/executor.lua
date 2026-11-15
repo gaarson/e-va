@@ -607,7 +607,13 @@ function M:feed_execution_result(output)
         logger.info(string.format("[MULTI-STAGE] Tool failure detected for '%s' (count: %d)", tool_name, self.tool_failures[tool_name]))
     end
     -- FIX #5: If execution failed and we have iterations left, retry generation instead of reviewing
-    if has_failure and self.iteration < self.max_iterations then
+    -- [MSV3:retry-policy] honor manifest policy.retry_on_fail=false
+    local retry_allowed = (self.episode_policy == nil) or (self.episode_policy.retry_on_fail ~= false)
+    if has_failure and not retry_allowed then
+      self.state = states.STATES.ERROR
+      return { stage = "error", message = "Execution failed and retry_on_fail=false: " .. output_str:sub(1, 300) }
+    end
+    if has_failure and retry_allowed and self.iteration < self.max_iterations then
         local error_snippet = output_str:sub(1, 500)
         local correction = 'EXECUTION FAILED: ' .. error_snippet .. '. Fix the payload to avoid this error.'
         logger.info(string.format('[MULTI-STAGE] Execution failed, retrying generation (iteration %d/%d)', self.iteration + 1, self.max_iterations))

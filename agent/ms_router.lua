@@ -73,6 +73,10 @@ local NOISE_PREFIXES = {
   "[SYSTEM", "[TOOL_DOCS", "[OUTPUT]", "[SHELL", "[SEARCH", "[FILE", "[TOOL",
   "[MCP", "[MULTI-STAGE", "[RESULT]", "[ERROR]", "[SECURITY", "<dynamic_context>",
   "[HANDOFF", "[CONTEXT SUMMARY", "[SUMMARY",
+  -- [MSV3:noise-prefixes] engine/tool outputs that must never become task context
+  "[SUCCESS", "[PATCH FAILED", "[DISK ERROR", "[FATAL", "[USER REPLY",
+  "[VISUAL", "[NEXT ACTION", "[WORKER", "<worker_context", "<observation",
+  "[MCP OUTPUT", "[END_",
 }
 local function is_real_user_message(content)
   if not content or utils.trim(content) == "" then return false end
