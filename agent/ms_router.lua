@@ -97,6 +97,17 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
     if t == tool_name then listed = true; break end
   end
   if not listed then return nil end
+  -- [MSV2:doc-reveal-guard] "mcp_server:subcommand" is a docs request, not an execution intent
+  do
+    local t = tool_registry.tools[tool_name]
+    local colon0 = parsed_cmd:find(":", 1, true)
+    local args0 = utils.trim(parsed_cmd:sub(colon0 + 1))
+    if t and t.is_mcp then
+      for _, cmd in ipairs(t.mcp_commands or {}) do
+        if args0 == cmd.name then return nil end
+      end
+    end
+  end
   local colon = parsed_cmd:find(":", 1, true)
   local args = utils.trim(parsed_cmd:sub(colon + 1))
   local profile = resolve_profile(tool_name)
