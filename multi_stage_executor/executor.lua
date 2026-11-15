@@ -790,7 +790,21 @@ function M:feed_next_action(content)
         self.state = states.STATES.APPROVED
         return { stage = "done", result = self:get_crystallized(), iterations = self.readonly_steps }
     end
-    self.payload = parsers.sanitize_payload(trimmed)
+    local payload = parsers.sanitize_payload(trimmed)
+    -- [MSV3:na-validate] validate before executing; one re-ask on failure
+    local vok, verr = parsers.validate_payload(self.intent.TOOL, payload)
+    if not vok then
+      self._na_retries = (self._na_retries or 0) + 1
+      if self._na_retries > 1 then
+        self.state = states.STATES.ERROR
+        return { stage = "error", message = "next_action payload invalid after retry: " .. tostring(verr) }
+      end
+      self.state = states.STATES.REVIEWING
+      return { stage = "next_action",
+        prompt = self:build_next_action_prompt() .. "\n\n[VALIDATION ERROR] " .. tostring(verr) .. "\nOutput a corrected JSON payload or DONE." }
+    end
+    self._na_retries = 0
+    self.payload = payload
     self.state = states.STATES.COMMAND_READY
     return { stage = "execute", tool = self.intent.TOOL, payload = self.payload }
 end
@@ -809,6 +823,10 @@ function M:get_crystallized()
         local obs = self.observations[#self.observations]
         if #obs > 2000 then obs = obs:sub(1, 2000) .. "...[truncated]" end
         table.insert(parts, "key_observation:\n" .. obs)
+    end
+    -- [MSV3:mcp-visual] main lane must know visual artifacts exist
+    if (self._visual_images or 0) > 0 then
+      table.insert(parts, string.format("visual_attachments: %d image(s) (also queued for the main lane)", self._visual_images))
     end
     table.insert(parts, "final_output:\n" .. last)
     return table.concat(parts, "\n")

@@ -263,7 +263,12 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     local readonly_mode = (profile.read_only or ms0.read_only) and skip_intent and intent_params
         and intent_params.initial_payload and multi_exec.start_readonly
     if readonly_mode then
-        step = multi_exec:start_readonly(last_user_msg, intent_params.tool_name, intent_params.initial_payload, profile)
+        -- [MSV3:ro-bare] empty args on an MCP child would hit lazy-docs; use {} instead
+        local ro_payload = intent_params.initial_payload
+        if ro_payload == "" and tool_registry.tools[tool_name0] and tool_registry.tools[tool_name0].mcp_parent then
+          ro_payload = "{}"
+        end
+        step = multi_exec:start_readonly(last_user_msg, intent_params.tool_name, ro_payload, profile)
     elseif skip_intent and intent_params then
         step = multi_exec:start_task_with_intent(last_user_msg, ctx.file_tree or "",
             intent_params.tool_name, intent_params.payload_hint, intent_params.success_criteria, intent_params.file_path)
@@ -379,6 +384,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             -- [MSV2:observe] tool-specific live observation appended to tail
             local observe_fn = profile.observe or ms0.observe
             local observation = nil
+            local observation_multipart_sent = false -- [MSV3:mcp-visual]
             if type(observe_fn) == "function" then
                 local ook, ores = pcall(observe_fn, ctx, exec_result)
                 if ook and ores then
@@ -391,11 +397,23 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
                             end
                             table.insert(tail, { role = "user", content = parts })
                             observation = nil -- already in tail as multipart
+                            observation_multipart_sent = true
                         end
                     else
                         observation = tostring(ores)
                     end
                 end
+            end
+            -- [MSV3:mcp-visual] tool-produced images reach the worker even without an observe hook
+            if type(exec_result) == "table" and exec_result.images and #exec_result.images > 0 and not observation_multipart_sent then
+              local note = "[visual result: " .. #exec_result.images .. " image(s) attached]"
+              local parts = { { type = "text", text = "<observation>\n" .. note .. "\n</observation>" } }
+              for _, img in ipairs(exec_result.images) do
+                table.insert(parts, { type = "image_url", image_url = { url = "data:" .. (img.mime_type or "image/png") .. ";base64," .. img.base64_data } })
+              end
+              table.insert(tail, { role = "user", content = parts })
+              multi_exec._visual_images = (multi_exec._visual_images or 0) + #exec_result.images
+              if not observation or observation == "" then observation = note end
             end
             if observation and observation ~= "" then
                 table.insert(tail, { role = "user", content = "<observation>\n" .. observation .. "\n</observation>" })

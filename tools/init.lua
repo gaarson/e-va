@@ -92,7 +92,21 @@ local function init(provided_config)
                             end
                             return res
                         end,
-                        nil, mcp.build_manifest(tool), false,
+                        nil, (function()
+                          -- [MSV3:mcp-observe] optional post-action observation per server (config.MCP_OBSERVE)
+                          local child_manifest = mcp.build_manifest(tool)
+                          local obs_cfg = (config.MCP_OBSERVE or {})[srv_name]
+                          if obs_cfg and obs_cfg.tool and not (child_manifest.ms and child_manifest.ms.read_only) then
+                            local obs_tool, obs_args = obs_cfg.tool, obs_cfg.args or "{}"
+                            child_manifest.ms = child_manifest.ms or {}
+                            child_manifest.ms.observe = function(octx, result)
+                              local ok2, ores = pcall(mcp.execute_tool, proc, obs_tool, obs_args, octx)
+                              if not ok2 or type(ores) ~= "table" then return nil end
+                              return { text = ores.output or "", images = ores.images }
+                            end
+                          end
+                          return child_manifest
+                        end)(), false,
                         { mcp_parent = "mcp_" .. srv_name }
                     )
                 end
