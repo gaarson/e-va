@@ -390,7 +390,8 @@ end
 function M:feed_response(llm_response)
     -- Estimate tokens used by this response (rough: chars / 4)
     local tokens_used = 0
-    if llm_response and type(llm_response) == "string" then
+    -- [MSV3:budget-v2] heuristic estimate only when server usage is unavailable
+    if not self._real_usage and llm_response and type(llm_response) == "string" then
         local chars_per_token = (self.ctx.config.LIMITS and self.ctx.config.LIMITS.CHARS_PER_TOKEN) or 3.5
         tokens_used = math.floor(#llm_response / chars_per_token)
     end
@@ -658,9 +659,14 @@ function M:get_accumulated_result()
     return table.concat(self.execution_results, '\n\n--- ITERATION BOUNDARY ---\n\n')
 end
 -- [MSV2:usage-accounting] runner reports real token usage when server provides it
-function M:account_usage(prompt_tokens, completion_tokens)
-    self.total_tokens_used = (self.total_tokens_used or 0)
-        + (tonumber(prompt_tokens) or 0) + (tonumber(completion_tokens) or 0)
+-- [MSV3:budget-v2] count only UNCACHED prompt + completion; real usage disables heuristic
+function M:account_usage(prompt_tokens, completion_tokens, cached_tokens)
+  self._real_usage = true
+  local p = tonumber(prompt_tokens) or 0
+  local c = tonumber(completion_tokens) or 0
+  local k = tonumber(cached_tokens) or 0
+  if k > p then k = p end
+  self.total_tokens_used = (self.total_tokens_used or 0) + (p - k) + c
 end
 function M:reset()
     self.state        = states.STATES.IDLE
@@ -677,6 +683,10 @@ function M:reset()
     self.tool_failures = {}
     self.partial_passed_criteria = {}
     self.budget_retry_done = false
+    self._real_usage = false -- [MSV3:budget-v2]
+    self._na_retries = 0 -- [MSV3:na-validate]
+    self._visual_images = 0 -- [MSV3:mcp-visual]
+    self.episode_policy = nil -- [MSV3:retry-policy]
 end
 -- Fix #5: State persistence
 function M:save_state()
@@ -749,8 +759,9 @@ function M:feed_readonly_result(result, observation)
         self.state = states.STATES.REVIEWING
         return { stage = "next_action", prompt = self:build_next_action_prompt() }
     end
+    -- [MSV3:readonly-unfinished] step cap without explicit DONE is PARTIAL, not success
     self.state = states.STATES.APPROVED
-    return { stage = "done", result = self:get_crystallized(), iterations = self.readonly_steps }
+    return { stage = "done", result = self:get_crystallized(), iterations = self.readonly_steps, unfinished = true }
 end
 function M:build_next_action_prompt()
     local obs = self.observations[#self.observations] or self.last_result or ""

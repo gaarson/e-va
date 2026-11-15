@@ -253,6 +253,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     local llm_calls = 0
     local last_executed_cmd = nil
     local last_signal = nil -- [MSV3:signal-prop] terminal tool signals must survive the episode
+    local last_exec_ok = false -- [MSV3:dedup-ok] failed executions must not poison dedup
     table.insert(tail, { role = "user", content = WORKER_MODE_NOTICE })
     local profile = (intent_params and intent_params.profile) or {}
     local tool_name0 = (intent_params and intent_params.tool_name) or (multi_exec.intent and multi_exec.intent.TOOL) or "unknown"
@@ -288,7 +289,8 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             llm_calls = llm_calls + 1
             if not content then abort_reason = why; break end
             if rd and rd.usage and multi_exec.account_usage then
-                multi_exec:account_usage(rd.usage.prompt_tokens, rd.usage.completion_tokens)
+                local cached = rd.usage.prompt_tokens_details and rd.usage.prompt_tokens_details.cached_tokens
+                multi_exec:account_usage(rd.usage.prompt_tokens, rd.usage.completion_tokens, cached)
             end
             if rd and rd.usage and rd.usage.prompt_tokens_details then
                 deps.logger.info(string.format("[%s] cache: cached_tokens=%s prompt_tokens=%s",
@@ -307,7 +309,8 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             llm_calls = llm_calls + 1
             if not content then abort_reason = why; break end
             if rd and rd.usage and multi_exec.account_usage then
-                multi_exec:account_usage(rd.usage.prompt_tokens, rd.usage.completion_tokens)
+                local cached = rd.usage.prompt_tokens_details and rd.usage.prompt_tokens_details.cached_tokens
+                multi_exec:account_usage(rd.usage.prompt_tokens, rd.usage.completion_tokens, cached)
             end
             table.insert(tail, { role = "assistant", content = content })
             step = multi_exec:feed_next_action(content)
@@ -358,6 +361,20 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             -- [MSV3:signal-prop] remember terminal signals (delegate_plan / task_complete)
             if type(exec_result) == "table" and exec_result.signal then
               last_signal = exec_result.signal
+            end
+            -- [MSV3:dedup-ok] classify the LAST execution for dedup/CB decisions
+            do
+              local m_ok = true
+              local sig = type(exec_result) == "table" and tostring(exec_result.signal or "") or ""
+              if sig == "FAILURE" or sig == "ERROR" then m_ok = false end
+              local _reg2 = require("tool_registry")
+              local mf = _reg2.get_manifest and _reg2.get_manifest(step.tool)
+              if m_ok and mf and mf.classify then
+                local inp = type(exec_result) == "table" and exec_result or { output = tostring(exec_result) }
+                local cok = pcall(mf.classify, inp)
+                m_ok = cok and true or false
+              end
+              last_exec_ok = m_ok
             end
             -- [MSV2:observe] tool-specific live observation appended to tail
             local observe_fn = profile.observe or ms0.observe
@@ -419,11 +436,11 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         if ctx.record_ms_outcome then
             local fails = 0
             for _, c in pairs(multi_exec.tool_failures or {}) do fails = fails + c end
-            ctx:record_ms_outcome(tool_name, true, fails)
+            ctx:record_ms_outcome(tool_name, last_exec_ok, fails) -- [MSV3:dedup-ok] reset only on real success
         end
         -- [MSV2:dedup-record] policy-aware recording (scoped markers added in TASK 10)
         local dedup_policy = profile.dedup or ms0.dedup or "exact"
-        if dedup_policy ~= "none" and last_executed_cmd and ctx.add_executed_command then
+        if dedup_policy ~= "none" and last_executed_cmd and last_exec_ok and ctx.add_executed_command then
             ctx:add_executed_command(last_executed_cmd)
             if dedup_policy == "target" and ctx.add_ms_executed then
                 local fp = multi_exec.file_path
