@@ -306,7 +306,7 @@ function M.get()
             model = resolve_env("LLM_MODEL", "local_model"),
             params = utils.deep_merge(BASE_PARAMS, SAMPLERS.ENGINEERING),
             use_selective_multi_stage = true,
-            multi_stage_tools = { "create_file", "patch" },
+            multi_stage_tools = {},
             prompt_file = "prompts/coder.md",
             allowed_tools = {
               "search",

@@ -228,6 +228,21 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
       success_criteria = profile.success_criteria,
       file_path = file_path,
       profile = profile, -- [MSV2:profile-passthrough]
+      -- [MSV3:multi-tool] read-only siblings of the same MCP server may be used in one episode
+      episode_tools = (function()
+        if not profile.read_only then return nil end
+        local t = tool_registry.tools[tool_name]
+        if not (t and t.mcp_parent) then return nil end
+        local list = {}
+        for name, def in pairs(tool_registry.tools) do
+          if def.mcp_parent == t.mcp_parent and def.manifest and def.manifest.ms
+             and def.manifest.ms.read_only and tool_registry.is_tool_allowed(agent_cfg, name) then
+            list[#list + 1] = name
+          end
+        end
+        table.sort(list)
+        return list
+      end)(),
       initial_payload = (has_payload and payload_body) or (profile.read_only and "") or nil, -- [MSV3:ro-bare]
     },
   }

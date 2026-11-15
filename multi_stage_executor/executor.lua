@@ -693,6 +693,8 @@ function M:reset()
     self._na_retries = 0 -- [MSV3:na-validate]
     self._visual_images = 0 -- [MSV3:mcp-visual]
     self.episode_policy = nil -- [MSV3:retry-policy]
+    self._tools_used = nil -- [MSV3:multi-tool]
+    self.episode_tools = nil -- [MSV3:multi-tool]
 end
 -- Fix #5: State persistence
 function M:save_state()
@@ -772,20 +774,29 @@ end
 function M:build_next_action_prompt()
     local obs = self.observations[#self.observations] or self.last_result or ""
     if #obs > 6000 then obs = obs:sub(1, 6000) .. "\n...[truncated]" end
+    local max_steps = (self.readonly_profile.policy and self.readonly_profile.policy.max_steps) or 1
+    -- [MSV3:multi-tool] allow switching among read-only siblings of the same MCP server
+    local tools_block, format_rule
+    if self.episode_tools and #self.episode_tools > 1 then
+      tools_block = "Allowed read-only tools:\n" .. table.concat(self.episode_tools, "\n")
+      format_rule = "Otherwise output ONLY one line: tool_name:{json payload} using an allowed tool."
+    else
+      tools_block = "Tool: " .. tostring(self.intent.TOOL)
+      format_rule = "Otherwise output ONLY a new JSON payload for the SAME tool to gather the missing data."
+    end
     return string.format([[
 [NEXT ACTION - READ-ONLY EPISODE]
 Goal: %s
-Tool: %s
+%s
 Steps used: %d / %d
 Latest observation:
 <observation>
 %s
 </observation>
 If the goal is satisfied, output exactly: DONE
-Otherwise output ONLY a new JSON payload for the SAME tool to gather the missing data.
-No explanations, no markers, no tool names.]],
-        self.intent.GOAL, self.intent.TOOL, self.readonly_steps,
-        (self.readonly_profile.policy and self.readonly_profile.policy.max_steps) or 1, obs)
+%s
+No explanations, no markers.]],
+        self.intent.GOAL, tools_block, self.readonly_steps, max_steps, obs, format_rule)
 end
 function M:feed_next_action(content)
     local trimmed = utils.trim(content or "")
@@ -795,6 +806,18 @@ function M:feed_next_action(content)
     if trimmed:upper():match("^DONE") then
         self.state = states.STATES.APPROVED
         return { stage = "done", result = self:get_crystallized(), iterations = self.readonly_steps }
+    end
+    -- [MSV3:multi-tool] optional tool switch within allowed read-only siblings
+    local switch_name, switch_payload = trimmed:match("^([%w_]+):(.*)$")
+    if switch_name and self.episode_tools then
+      local allowed = false
+      for _, n in ipairs(self.episode_tools) do if n == switch_name then allowed = true break end end
+      if allowed then
+        self.intent.TOOL = switch_name
+        self._tools_used = self._tools_used or {}
+        self._tools_used[switch_name] = true
+        trimmed = switch_payload
+      end
     end
     local payload = parsers.sanitize_payload(trimmed)
     -- [MSV3:na-validate] validate before executing; one re-ask on failure

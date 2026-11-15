@@ -24,9 +24,9 @@
 │           └─────────────────┘   └─────────────────┘                │
 │                                                                     │
 │  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐  │
-│  │ agent/pipeline.lua│  │ status_server.lua│  │ loop_guard.lua   │  │
-│  │ (stage mgmt,     │  │ (HTTP API,       │  │ (7-layer safety) │  │
-│  │  handoff, loop)  │  │  cooperative)    │  │                  │  │
+│  │ agent/pipeline.lua│  │ status_server.lua│  │ multi_stage_     │  │
+│  │ (stage mgmt,     │  │ (HTTP API,       │  │ executor/        │  │
+│  │  handoff, loop)  │  │  cooperative)    │  │ (episode runner) │  │
 │  └──────────────────┘  └──────────────────┘  └──────────────────┘  │
 │                                                                     │
 │  ┌──────────────────┐  ┌──────────────────┐  ┌──────────────────┐  │
@@ -52,11 +52,10 @@
 | Task (Pipe) | `agent/task.lua` | Pipe mode state machine |
 | Command Executor | `command_executor.lua` | Tool dispatch, circuit breaker |
 | Status Server | `status_server.lua` | HTTP API (cooperative coroutine model) |
-| Loop Guard | `loop_guard.lua` (658 lines) | 7-layer protection against infinite loops |
 | Context Flow | `context/` dir | ContextFlow class, builder, optimizer |
 | Custom Tools | `agent/custom_tools.lua` (29 lines) | Loads user-defined tools from `.e-va-conf/` |
 | LLM Providers | `llm_providers.lua` | Provider abstraction layer |
-| Multi-Stage | `multi_stage_executor/` dir | Patch/create/delegate_plan pipeline |
+| Multi-Stage | `multi_stage_executor/`, `agent/multi_stage.lua`, `agent/ms_router.lua` | Episode runner v2/v3: manifest.ms contract, KV-stable prefix+tail, read-only autopilot, MCP observations, crystallized summaries |
 ---
 ## 2. DOCKER INFRASTRUCTURE
 ### 2.1 Dockerfile.base (Main Image)
@@ -391,6 +390,12 @@ Available in base config for agent parameter inheritance (via `utils.deep_merge(
 | `presence_penalty` | 1.5 | 1.5 |
 | `repetition_penalty` | 1.0 | 1.0 |
 Both presets include `stream = true` from `BASE_PARAMS`.
+### 5.9 MCP_OBSERVE (optional)
+Per-server post-action observation for mutating MCP episodes:
+```lua
+MCP_OBSERVE = { browser = { tool = "screenshot", args = "{}" } }
+```
+The observe tool runs after each mutating MCP action; its text/images are appended to the worker tail. Define in `.e-va-conf/config.lua`.
 ---
 ## 6. CUSTOM AGENTS
 ### 6.1 Overview
@@ -443,6 +448,12 @@ MY_AGENT = {
     -- Multi-stage tools (trigger Intent→Generate→Review pipeline)
     multi_stage_tools = {"patch", "create_file"},
     use_selective_multi_stage = true,  -- Only multi-stage for listed tools
+    -- Optional MS tuning:
+    -- ms_fast_path = true,                  -- valid payloads execute directly
+    -- multi_stage_max_iterations = 3,
+    -- multi_stage_max_context_chars = 16000,
+    -- multi_stage_execution_timeout = 120,
+    -- multi_stage_max_tokens_cap = 32768,   -- length-recovery ceiling
 }
 ```
 ### 6.3 Available Tools Reference
@@ -563,7 +574,6 @@ Add `"my_tool"` to an agent's `allowed_tools` to make it available.
 | Seccomp sandbox | `cage` (C, 744 lines) for shell commands | ✅ Available |
 | IPC isolation | `ipc_mcp.c` (200 lines) FIFO bridge | ✅ Available |
 | Shell circuit breaker | 3 consecutive failures → STOP | ✅ Active |
-| Loop guard | 7-layer protection (658 lines) | ✅ Active |
 ### 7.2 Known Limitations
 | # | Limitation | Severity | Notes |
 |---|-----------|----------|-------|
@@ -572,15 +582,13 @@ Add `"my_tool"` to an agent's `allowed_tools` to make it available.
 | 3 | No TLS on status server | LOW | Bind to localhost or use reverse proxy for production. |
 | 4 | Single-process model | LOW | No horizontal scaling. One agent instance per container. |
 | 5 | Context window is finite (160K tokens) | INFO | Managed by context_optimizer with compression/eviction. |
-### 7.3 Loop Guard (7 Layers)
-`loop_guard.lua` (658 lines) provides multi-layer protection:
-1. **Exact repeat detection** — Same command issued twice in a row
-2. **Pattern cycling** — Detects A→B→A→B cycles
-3. **File oscillation** — Same file patched back and forth
-4. **Turn budget** — Per-stage turn limit
-5. **Token stagnation** — Context not growing over N turns
-6. **Error repetition** — Same error message repeated
-7. **Global turn cap** — Hard MAX_TURNS limit (420)
+### 7.3 Loop Protection (current)
+`loop_guard.lua` was removed (dead code). Actual protection layers:
+1. Command dedup (scoped MS markers, cleared per plan step)
+2. Circuit breaker with cooldown decay (direct + MS lanes)
+3. Multi-stage iteration/token budgets (PARTIAL/UNFINISHED results)
+4. Read-only episode step caps
+5. Global MAX_TURNS cap
 ---
 ## 8. QUICK REFERENCE
 ### 8.1 Running the Agent

@@ -261,6 +261,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     local tail = {}
     local last_worker_context = nil
     local llm_calls = 0
+    local total_prompt, total_cached, total_completion = 0, 0, 0 -- [MSV3:episode-metrics]
     local last_executed_cmd = nil
     local last_signal = nil -- [MSV3:signal-prop] terminal tool signals must survive the episode
     local last_exec_ok = false -- [MSV3:dedup-ok] failed executions must not poison dedup
@@ -280,6 +281,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
           ro_payload = "{}"
         end
         step = multi_exec:start_readonly(last_user_msg, intent_params.tool_name, ro_payload, profile)
+        multi_exec.episode_tools = intent_params.episode_tools -- [MSV3:multi-tool]
     elseif skip_intent and intent_params then
         step = multi_exec:start_task_with_intent(last_user_msg, ctx.file_tree or "",
             intent_params.tool_name, intent_params.payload_hint, intent_params.success_criteria, intent_params.file_path)
@@ -308,6 +310,9 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             if rd and rd.usage and multi_exec.account_usage then
                 local cached = rd.usage.prompt_tokens_details and rd.usage.prompt_tokens_details.cached_tokens
                 multi_exec:account_usage(rd.usage.prompt_tokens, rd.usage.completion_tokens, cached)
+                total_prompt = total_prompt + (tonumber(rd.usage.prompt_tokens) or 0)
+                total_cached = total_cached + (tonumber(cached) or 0)
+                total_completion = total_completion + (tonumber(rd.usage.completion_tokens) or 0)
             end
             if rd and rd.usage and rd.usage.prompt_tokens_details then
                 deps.logger.info(string.format("[%s] cache: cached_tokens=%s prompt_tokens=%s",
@@ -328,6 +333,9 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             if rd and rd.usage and multi_exec.account_usage then
                 local cached = rd.usage.prompt_tokens_details and rd.usage.prompt_tokens_details.cached_tokens
                 multi_exec:account_usage(rd.usage.prompt_tokens, rd.usage.completion_tokens, cached)
+                total_prompt = total_prompt + (tonumber(rd.usage.prompt_tokens) or 0)
+                total_cached = total_cached + (tonumber(cached) or 0)
+                total_completion = total_completion + (tonumber(rd.usage.completion_tokens) or 0)
             end
             table.insert(tail, { role = "assistant", content = content })
             step = multi_exec:feed_next_action(content)
@@ -448,6 +456,13 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         end
     end
     if abort_reason then step = { stage = "error", message = abort_reason } end
+    -- [MSV3:episode-metrics] one line per episode for acceptance reporting
+    do
+      local hit = total_prompt > 0 and math.floor(100 * total_cached / total_prompt) or 0
+      deps.logger.info(string.format(
+        "[%s] episode metrics: llm_calls=%d steps=%d prompt=%d cached=%d(%d%%) completion=%d outcome=%s",
+        label, llm_calls, (step.iterations or 0), total_prompt, total_cached, hit, total_completion, tostring(step.stage)))
+    end
     -- [MSV3:length-recover] restore sampling params after the episode
     if agent_cfg.params and saved_max_tokens then
       agent_cfg.params.max_tokens = saved_max_tokens
