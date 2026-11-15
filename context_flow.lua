@@ -67,6 +67,7 @@ function M.new(flow_config, full_config)
     self.task_outcomes = {}
     self.executed_commands = {}
     self.ms_executed = {}
+    self.circuit_breaker_state = {} -- [MSV3:cb-snapshot]
     return self
 end
 

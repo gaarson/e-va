@@ -228,6 +228,9 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
             if routed.action == "duplicate" then
                 save_state()
                 return "AUTO_LOOP"
+            elseif routed.action == "circuit_breaker" then
+                save_state()
+                return "AUTO_LOOP"
             elseif routed.action == "run" then
                 return multi_stage.run_multi_stage_loop(
                     routed.multi_exec,

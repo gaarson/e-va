@@ -121,6 +121,24 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
       end
     end
   end
+  -- [MSV3:cb-router] MS lane must respect circuit breaker cooldowns
+  local cb = config.CIRCUIT_BREAKER
+  if cb and cb.enabled and ctx.circuit_breaker_state then
+    local e = ctx.circuit_breaker_state[tool_name]
+    if e and e.triggered_turn then
+      local until_turn = e.triggered_turn + cb.cooldown_turns
+      if ctx.current_turn and ctx.current_turn >= until_turn then
+        e.failures = 0
+        e.triggered_turn = nil
+      elseif ctx.current_turn then
+        local remaining = until_turn - ctx.current_turn
+        ctx:add_message(agent_name, "user", string.format(
+          "[SYSTEM: CIRCUIT BREAKER] Tool '%s' is in cooldown (%d turn(s) left). Try a different approach or tool.",
+          tool_name, remaining))
+        return { action = "circuit_breaker" }
+      end
+    end
+  end
   local colon = parsed_cmd:find(":", 1, true)
   local args = utils.trim(parsed_cmd:sub(colon + 1))
   local profile = resolve_profile(tool_name)

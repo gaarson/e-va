@@ -314,6 +314,26 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         elseif step.stage == "execute" then
             deps.logger.info(string.format("[%s EXECUTE] Tool: %s", label, step.tool))
             last_executed_cmd = step.tool .. ":" .. step.payload
+            -- [MSV3:sanitize-parity] block dangerous shell commands (sudo, rm -rf, curl|sh)
+            do
+              local _tn = deps.utils.trim(last_executed_cmd:match("^([^:]+)") or "")
+              if _tn == "shell" then
+                local _args = last_executed_cmd:sub(#_tn + 2)
+                local _blocked = false
+                local _reason = ""
+                if _args:match("sudo%s+") then _blocked, _reason = true, "uses sudo" end
+                if not _blocked and _args:match("rm%s+-rf%s+/?$") then _blocked, _reason = true, "rm -rf on root" end
+                if not _blocked and _args:match(">+/etc/") then _blocked, _reason = true, "redirects to /etc/" end
+                if not _blocked and _args:match(">+/usr/bin/") then _blocked, _reason = true, "redirects to /usr/bin/" end
+                if not _blocked and _args:match("curl[^|]*%|%s*(/bin/)?(ba)?sh") then _blocked, _reason = true, "pipe curl to shell" end
+                if not _blocked and _args:match("wget[^|]*%|%s*(/bin/)?(ba)?sh") then _blocked, _reason = true, "pipe wget to shell" end
+                if _blocked then
+                  deps.logger.error(string.format("[SANITIZE BLOCKED] Dangerous shell command: %s", _reason))
+                  step = { stage = "error", message = "Command rejected: " .. _reason }
+                  break
+                end
+              end
+            end
             -- [MSV2:hitl] human gate for mutating MCP actions
             local pol = profile.policy or ms0.policy or {}
             if pol.hitl_on_mutate and not (profile.read_only or ms0.read_only) then
