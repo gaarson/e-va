@@ -228,9 +228,14 @@ function M:build_generate_system_context()
     end
     -- Include thinking history so generate stage has awareness of prior reasoning
     if self.ctx and self.ctx.thoughts and #self.ctx.thoughts > 0 then
+        -- [MSV2:thoughts-cap] last 3 thoughts, each <= 1500 chars
         local thoughts_lines = {}
-        for _, th in ipairs(self.ctx.thoughts) do
-            table.insert(thoughts_lines, th.content)
+        local start_idx = math.max(1, #self.ctx.thoughts - 2)
+        for i = start_idx, #self.ctx.thoughts do
+            local th = self.ctx.thoughts[i]
+            local c = th.content or ""
+            if #c > 1500 then c = c:sub(1, 1500) .. "...[truncated]" end
+            table.insert(thoughts_lines, c)
         end
         context_block = context_block .. '\n\n<thinking_history>\n' .. table.concat(thoughts_lines, '\n') .. '\n</thinking_history>'
     end
@@ -329,29 +334,6 @@ function M:start_task_with_intent(task, project_context, tool_name, payload_hint
     return { stage = "generate", system_context = self:build_generate_system_context(), prompt = self:build_generate_user_message() }
 
 end
-
-function M:build_intent_validation_prompt(project_context)
-    local intent_text = self.intent_raw or ""
-    return string.format([[
-You are an Intent Validator. Review the following planned intent and confirm it is correct and actionable.
-
-<INTENT>
-%s
-</INTENT>
-
-Project context:
-<context>
-%s
-</context>
-
-Rules:
-1. If the intent is correct, actionable, and references a valid tool — respond with ONLY: CONFIRM
-2. If something is wrong (wrong tool, missing file path, unclear goal) — respond with:
-CORRECTION: <specific fix needed>
-3. Do NOT add anything else.
-]], intent_text, project_context or "")
-end
-
 
 function M:start_task(task, project_context)
     self:reset()
@@ -452,12 +434,14 @@ function M:feed_response(llm_response)
         local budget = self:calculate_token_budget()
 
         if self.total_tokens_used > budget then
+            -- [MSV2:budget-partial] budget exhaustion is an UNFINISHED result, not a fake approve
             logger.warn(string.format(
-                "[MULTI-STAGE] Token budget exceeded (%d/%d, mode=%s). Force-approving.",
+                "[MULTI-STAGE] Token budget exceeded (%d/%d, mode=%s). Returning PARTIAL/UNFINISHED.",
                 self.total_tokens_used, budget, self.budget_mode
             ))
             self.state = states.STATES.APPROVED
-            return { stage = "done", result = self:get_accumulated_result(), iterations = self.iteration, forced_approval = true }
+            return { stage = "done", result = self:get_accumulated_result(), iterations = self.iteration,
+                forced_approval = true, unfinished = true }
         end
 
         local review, err = self:parse_review(llm_response)
@@ -509,7 +493,7 @@ function M:feed_response(llm_response)
                 -- If we've exhausted iterations, force-approve the partial result
                 logger.warn("[MULTI-STAGE] Partial approval with max iterations reached. Force-approving partial result.")
                 self.state = states.STATES.APPROVED
-                return { stage = "done", result = self:get_accumulated_result(), iterations = self.iteration, partial_approval = true }
+                return { stage = "done", result = self:get_accumulated_result(), iterations = self.iteration, partial_approval = true, unfinished = true }
             end
             self.intent_raw = self:_merge_correction(self.review.correction)
             self.state = states.STATES.REVISING
@@ -656,6 +640,11 @@ function M:get_accumulated_result()
     end
     return table.concat(self.execution_results, '\n\n--- ITERATION BOUNDARY ---\n\n')
 end
+-- [MSV2:usage-accounting] runner reports real token usage when server provides it
+function M:account_usage(prompt_tokens, completion_tokens)
+    self.total_tokens_used = (self.total_tokens_used or 0)
+        + (tonumber(prompt_tokens) or 0) + (tonumber(completion_tokens) or 0)
+end
 function M:reset()
     self.state        = states.STATES.IDLE
     self.task         = nil
@@ -671,7 +660,6 @@ function M:reset()
     self.tool_failures = {}
     self.partial_passed_criteria = {}
     self.budget_retry_done = false
-    self.pending_intent_validation = false
 end
 -- Fix #5: State persistence
 function M:save_state()
@@ -700,25 +688,5 @@ function M:save_state()
     local encoded = json:encode(snap)
     local f = io.open(state_file, "w")
     if f then f:write(encoded); f:close() end
-end
-function M:load_state()
-    local json = require("JSON")
-    local state_file = string.format("%s/.e-va-conf/.multi_stage_state_%s.json", self.ctx.config.PROJECT_ROOT, self.agent_name)
-    local f = io.open(state_file, "r")
-    if not f then return false end
-    local data = f:read("*a")
-    f:close()
-    local ok, snap = pcall(function() return json:decode(data) end)
-    if not ok then return false end
-    if snap.task then self.task = snap.task end
-    if snap.intent_raw then self.intent_raw = snap.intent_raw end
-    if snap.payload then self.payload = snap.payload end
-    if snap.state then self.state = snap.state end
-    if snap.iteration then self.iteration = snap.iteration end
-    if snap.total_tokens_used then self.total_tokens_used = snap.total_tokens_used end
-    if snap.file_path then self.file_path = snap.file_path end
-    if snap.tool_failures then self.tool_failures = snap.tool_failures end
-    if snap.partial_passed_criteria then self.partial_passed_criteria = snap.partial_passed_criteria end
-    return true
 end
 return M

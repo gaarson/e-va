@@ -170,6 +170,7 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
   end
   local multi_exec = multi_stage_executor.new(ctx, agent_name, {
     max_iterations = agent_cfg.multi_stage_max_iterations or 3,
+    max_context_chars = agent_cfg.multi_stage_max_context_chars, -- [MSV2:ctx-chars] nil -> executor default
     file_path = file_path,
   })
   logger.info(string.format("[MS ROUTER] Routing '%s' through multi-stage (payload=%s)", tool_name, tostring(has_payload)))
