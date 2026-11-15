@@ -88,7 +88,7 @@ function M.discover_tools(proc)
     return res.result.tools
 end
 
-function M.execute_tool(proc, tool_name, json_args_string)
+function M.execute_tool(proc, tool_name, json_args_string, ctx)
     local args_table = {}
     if json_args_string and utils.trim(json_args_string) ~= "" then
         local decoded, err = json.decode(json_args_string)
@@ -105,8 +105,15 @@ function M.execute_tool(proc, tool_name, json_args_string)
     })
 
     if not res then return { output = "[MCP IPC ERROR]: " .. tostring(err), signal = nil } end
-    if res.error then return { output = "[MCP EXECUTION ERROR]: " .. json.encode(res.error), signal = nil } end
-
+    if res.error then return { output = "[MCP EXECUTION ERROR]: " .. json.encode(res.error), signal = "FAILURE" } end
+    -- [MSV2:mcp-isError] MCP protocol-level tool error -> FAILURE signal
+    if res.result and res.result.isError == true then
+        local err_text = ""
+        for _, cb in ipairs(res.result.content or {}) do
+            if cb.type == "text" then err_text = err_text .. (cb.text or "") .. "\n" end
+        end
+        return { output = "[MCP EXECUTION ERROR]: " .. err_text, signal = "FAILURE" }
+    end
     local output = ""
     local images_found = {}
     for _, content_block in ipairs(res.result.content or {}) do
@@ -138,13 +145,7 @@ function M.execute_tool(proc, tool_name, json_args_string)
         end
     end
 
-    -- Inject images into context if ctx is provided
-    if ctx and #images_found > 0 then
-        for _, img in ipairs(images_found) do
-            ctx:add_image(img.base64_data, img.mime_type)
-        end
-    end
-
+    -- [MSV2:mcp-images] images are injected by the caller (tools/init.lua wrapper), not here
     return { output = output, signal = nil, images = images_found }
 end
 
