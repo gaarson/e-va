@@ -90,39 +90,6 @@ end
 -- ============================================================================
 
 --- Truncate any tool output content exceeding the cap.
-local function _truncate_tool_outputs(ctx, agent_name)
-    local history = M.get_history(ctx, agent_name)
-    local cap = get_tool_output_cap(ctx)
-    for i = 1, #history do
-        local msg = history[i]
-        if msg and msg.content then
-            -- Tool outputs are stored as user messages with [SHELL, [SEARCH, etc. prefixes
-            -- or as assistant messages containing <tool_output> tags
-            if msg.role == "user" and (msg.content:match("^%[SHELL") or msg.content:match("^%[SEARCH")
-                or msg.content:match("^%[FILE") or msg.content:match("^%[TOOL")) then
-                if #msg.content > cap then
-                    local truncated = msg.content:sub(1, cap) .. "\n... [truncated]"
-                    msg.content = truncated
-                end
-            elseif msg.role == "assistant" and msg.content:match("<tool_output") then
-                -- Truncate individual tool_output blocks
-                local new_content = msg.content:gsub(
-                    "<tool_output%s+name=\"([^\"]+)\"[^>]*>(.-)</tool_output>",
-                    function(name, body)
-                        if #body > cap then
-                            return string.format('<tool_output name="%s">%s\n... [truncated]</tool_output>', name, body:sub(1, cap))
-                        end
-                        return string.format('<tool_output name="%s">%s</tool_output>', name, body)
-                    end
-                )
-                if new_content ~= msg.content then
-                    msg.content = new_content
-                end
-            end
-        end
-    end
-end
-
 -- ============================================================================
 -- STEP 3: SLIDING WINDOW
 -- ============================================================================
@@ -190,20 +157,38 @@ local function _token_budget_check(ctx, agent_name)
 end
 
 -- ============================================================================
--- MESSAGE HISTORY (4-STEP PIPELINE)
+-- MESSAGE HISTORY (APPEND-ONLY + EPOCHAL COMPACTION)
 -- ============================================================================
-
+-- [MSV2:append-only] History is append-only between compaction epochs.
+-- New tool outputs are truncated ONCE at insert time; old messages are never rewritten.
 function M.add_message(ctx, agent_name, role, content)
     ctx.history[agent_name] = ctx.history[agent_name] or {}
+    local cap = get_tool_output_cap(ctx)
+    if role == "user" and type(content) == "string" and #content > cap then
+        local head = content:sub(1, 32)
+        if head:match("^%[SHELL") or head:match("^%[SEARCH") or head:match("^%[FILE")
+            or head:match("^%[TOOL") or head:match("^%[MCP") then
+            content = content:sub(1, cap) .. "\n... [truncated]"
+        end
+    end
     table.insert(ctx.history[agent_name], { role = role, content = content })
-
-    -- Run the 4-step pipeline
+    -- Emergency valve ONLY: 2x configured limits. Normal path never rewrites history.
+    local h = ctx.history[agent_name]
+    local max_msgs = get_max_messages(ctx)
+    local max_tokens = get_max_tokens(ctx)
+    local total_chars = 0
+    for _, m in ipairs(h) do total_chars = total_chars + #(m.content or "") end
+    if #h > max_msgs * 2 or math.floor(total_chars / 4) > max_tokens * 2 then
+        logger.warn(string.format("[MANAGER] Hard cap exceeded for '%s' -> epoch compaction", agent_name))
+        M.compact(ctx, agent_name)
+    end
+end
+--- Explicit compaction epoch: dedup file contexts, sliding window, token budget.
+function M.compact(ctx, agent_name)
     _dedup_file_contexts(ctx, agent_name)
-    _truncate_tool_outputs(ctx, agent_name)
     _sliding_window(ctx, agent_name)
     _token_budget_check(ctx, agent_name)
 end
-
 function M.get_history(ctx, agent_name)
     return ctx.history[agent_name] or {}
 end
@@ -474,6 +459,14 @@ function M.optimize_context(ctx, instructions)
     if instructions.update_summary then
         ctx.task_summary = utils.trim(instructions.update_summary)
         table.insert(results, "Summary updated.")
+    end
+    -- [MSV2:explicit-compact] optimize_context:{"compact":true}
+    if instructions.compact then
+        local agent_name = instructions.agent_name
+        if agent_name then M.compact(ctx, agent_name) else
+            for a, _ in pairs(ctx.history) do M.compact(ctx, a) end
+        end
+        table.insert(results, "History compacted (epoch).")
     end
     -- Summarize history (deterministic, no LLM)
     if type(instructions.summarize_history) == "table" then
