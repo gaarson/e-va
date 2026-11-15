@@ -22,7 +22,7 @@ function M.validate_snapshot(state)
     local required_tables = {
         "history", "file_states", "thoughts", "execution_plan",
         "last_actions", "turn_requested_files", "calibration_data",
-        "coder_feedback", "task_outcomes", "executed_commands",
+        "coder_feedback", "task_outcomes", "executed_commands", "ms_executed",
         "file_access_rank", "search_history", "pinned_files",
         "promoted_files"
     }
@@ -69,6 +69,7 @@ function M.snapshot(ctx)
             coder_feedback = ctx.coder_feedback,
             task_outcomes = ctx.task_outcomes,
             executed_commands = ctx.executed_commands,
+            ms_executed = ctx.ms_executed,
             images_loaded = ctx.images_loaded,
             last_sent_image_hashes = ctx.last_sent_image_hashes,
             consecutive_recoveries = ctx.consecutive_recoveries,
@@ -134,6 +135,7 @@ function M.load_from_snapshot(ctx, json_str)
     }
     ctx.task_outcomes = state.task_outcomes or {}
     ctx.executed_commands = state.executed_commands or {}
+    ctx.ms_executed = state.ms_executed or {}
     ctx.images_loaded = state.images_loaded or false
     ctx.last_sent_image_hashes = state.last_sent_image_hashes or {}
     ctx.consecutive_recoveries = state.consecutive_recoveries or 0
@@ -178,6 +180,7 @@ function M.reset(ctx)
     }
     ctx.task_outcomes = {}
     ctx.executed_commands = {}
+    ctx.ms_executed = {}
 end
 -- ============================================================================
 -- UPDATE SUMMARY

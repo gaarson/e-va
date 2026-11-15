@@ -66,6 +66,7 @@ function M.new(flow_config, full_config)
     }
     self.task_outcomes = {}
     self.executed_commands = {}
+    self.ms_executed = {}
     return self
 end
 
@@ -139,6 +140,9 @@ end
 -- ============================================================================
 -- CONTEXT BUILDING (delegates to context.builder)
 -- ============================================================================
+function M:add_ms_executed(key) return manager.add_ms_executed(self, key) end
+function M:is_ms_executed(key) return manager.is_ms_executed(self, key) end
+function M:clear_ms_executed() return manager.clear_ms_executed(self) end
 function M:record_ms_outcome(tool_name, ok, fail_streak)
     return manager.record_ms_outcome(self, tool_name, ok, fail_streak)
 end

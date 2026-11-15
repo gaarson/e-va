@@ -130,21 +130,18 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
     if file_path == "" then file_path = nil end
   end
   local has_payload = profile.has_payload(args) and true or false
-  -- Bug 4 fix: dedup check AFTER file_path extraction. Check both the full command
-  -- (what command_flow records) and the short-form key (what multi_stage.lua records).
-  local dedup_key = tool_name
-  if file_path and file_path ~= "" then
-    dedup_key = tool_name .. ":" .. file_path
-  end
-  -- Full command match always applies (identical re-issue).
-  -- Short-form MS marker applies ONLY to bare declarations: a command carrying a
-  -- fresh payload is a legitimate new edit of the same target.
-  local is_dup = ctx:is_duplicate_command(parsed_cmd)
-  if not has_payload and ctx:is_duplicate_command(dedup_key) then
-    is_dup = true
+  -- [MSV2:dedup-policy] target: short marker only for bare declarations; exact: full command; none: skip
+  local dedup_policy = profile.dedup or "exact"
+  local is_dup = false
+  if dedup_policy ~= "none" then
+    is_dup = ctx:is_duplicate_command(parsed_cmd)
+    if not is_dup and dedup_policy == "target" and not has_payload then
+      local short_key = tool_name .. ((file_path and file_path ~= "") and (":" .. file_path) or "")
+      if ctx.is_ms_executed and ctx:is_ms_executed(short_key) then is_dup = true end
+    end
   end
   if is_dup then
-    logger.warn(string.format("[MS ROUTER] Duplicate MS command blocked: %s", dedup_key))
+    logger.warn(string.format("[MS ROUTER] Duplicate MS command blocked: %s", tool_name))
     ctx:add_message(agent_name, "user",
       "[SYSTEM: DUPLICATE COMMAND BLOCKED] You already executed this command successfully (multi-stage). Do NOT repeat it. Proceed to the next step.")
     return { action = "duplicate" }

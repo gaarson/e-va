@@ -79,6 +79,7 @@ local function register(registry)
         if type(plan) == "table" and #plan > 0 then
             ctx.execution_plan = plan
             ctx.current_task_index = 1
+            if ctx.clear_ms_executed then ctx:clear_ms_executed() end -- [MSV2:scoped-dedup]
             if type(memo_text) == "string" and memo_text ~= "" then
                 ctx.handoff_memo = utils.trim(memo_text)
             end

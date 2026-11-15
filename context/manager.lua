@@ -206,6 +206,17 @@ function M.record_ms_outcome(ctx, tool_name, ok, fail_streak)
     end
     ctx.circuit_breaker_state[tool_name] = e
 end
+-- [MSV2:scoped-dedup] MS short-form markers live separately and are cleared per plan step
+function M.add_ms_executed(ctx, key)
+    ctx.ms_executed = ctx.ms_executed or {}
+    if key and key ~= "" then ctx.ms_executed[key] = true end
+end
+function M.is_ms_executed(ctx, key)
+    return (ctx.ms_executed or {})[key] == true
+end
+function M.clear_ms_executed(ctx)
+    ctx.ms_executed = {}
+end
 function M.get_history(ctx, agent_name)
     return ctx.history[agent_name] or {}
 end

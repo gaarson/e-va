@@ -385,6 +385,10 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         local dedup_policy = profile.dedup or ms0.dedup or "exact"
         if dedup_policy ~= "none" and last_executed_cmd and ctx.add_executed_command then
             ctx:add_executed_command(last_executed_cmd)
+            if dedup_policy == "target" and ctx.add_ms_executed then
+                local fp = multi_exec.file_path
+                ctx:add_ms_executed(tool_name .. ((fp and fp ~= "") and (":" .. fp) or ""))
+            end
         end
         local status_line
         if step.unfinished then
