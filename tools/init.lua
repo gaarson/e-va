@@ -92,7 +92,7 @@ local function init(provided_config)
                             end
                             return res
                         end,
-                        nil, nil, false,
+                        nil, mcp.build_manifest(tool), false,
                         { mcp_parent = "mcp_" .. srv_name }
                     )
                 end

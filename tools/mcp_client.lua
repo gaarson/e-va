@@ -148,5 +148,72 @@ function M.execute_tool(proc, tool_name, json_args_string, ctx)
     -- [MSV2:mcp-images] images are injected by the caller (tools/init.lua wrapper), not here
     return { output = output, signal = nil, images = images_found }
 end
-
+-- [MSV2:mcp-manifest] derive episode policy from MCP schema + annotations
+function M.build_manifest(tool_schema)
+    local schema = tool_schema.inputSchema or {}
+    local ann = tool_schema.annotations or {}
+    local read_only = ann.readOnlyHint == true
+    local destructive = ann.destructiveHint == true
+    local idempotent = ann.idempotentHint == true
+    local required = schema.required or {}
+    local properties = schema.properties or {}
+    return {
+        is_mutation = not read_only,
+        validate_payload = function(payload)
+            local json = require("cjson.safe")
+            if not payload or payload:match("^%s*$") then
+                if #required > 0 then return false, "MCP tool requires arguments: " .. table.concat(required, ", ") end
+                return true, nil
+            end
+            local decoded, err = json.decode(payload)
+            if not decoded or type(decoded) ~= "table" then
+                return false, "MCP payload must be a valid JSON object. " .. tostring(err or "")
+            end
+            for _, key in ipairs(required) do
+                if decoded[key] == nil then
+                    return false, "Missing required MCP argument: " .. key
+                end
+            end
+            for k, v in pairs(decoded) do
+                local prop = properties[k]
+                if prop and prop.type then
+                    local t = type(v)
+                    local ok = (prop.type == "string" and t == "string")
+                        or (prop.type == "number" and t == "number")
+                        or (prop.type == "integer" and t == "number")
+                        or (prop.type == "boolean" and t == "boolean")
+                        or (prop.type == "object" and t == "table")
+                        or (prop.type == "array" and t == "table")
+                    if not ok then
+                        return false, string.format("MCP argument '%s' must be %s (got %s)", k, prop.type, t)
+                    end
+                end
+            end
+            return true, nil
+        end,
+        classify = function(result)
+            local output = type(result) == "table" and tostring(result.output or "") or tostring(result or "")
+            local signal = type(result) == "table" and tostring(result.signal or "") or ""
+            if signal == "FAILURE" or signal == "ERROR" then return false, "signal=" .. signal end
+            if output:find("[MCP EXECUTION ERROR]", 1, true) then return false, "MCP execution error" end
+            if output:find("[MCP IPC ERROR]", 1, true) then return false, "MCP IPC error" end
+            if output:find("[MCP ERROR]", 1, true) then return false, "MCP error" end
+            return true, nil
+        end,
+        generate_hint = "PAYLOAD FORMAT: valid JSON object conforming to schema:\n" .. (require("cjson.safe").encode(schema) or "{}"),
+        review_checks = "Verify the MCP tool result satisfies the goal. Check for error markers.",
+        intent_guideline = "- `" .. (tool_schema.name or "?") .. "`: " .. (tool_schema.description or ""),
+        ms = {
+            target = "none",
+            dedup = (read_only or idempotent) and "none" or "exact",
+            read_only = read_only,
+            policy = {
+                max_steps = read_only and 4 or 1,
+                hitl_on_mutate = destructive,
+                retry_on_fail = true,
+            },
+            success_criteria = "The MCP tool returns a non-error result that satisfies the stated goal.",
+        },
+    }
+end
 return M
