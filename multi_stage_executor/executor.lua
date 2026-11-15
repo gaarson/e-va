@@ -585,17 +585,20 @@ function M:feed_execution_result(output)
 
     self.last_result = enriched_result
     table.insert(self.execution_results, enriched_result)
-    -- FIX #6: Track tool failures for feedback in generate prompt
-    local signal_failure = signal_str:find('FAILURE') ~= nil
+    -- [MSV2:classify-v2] classify receives the FULL result table; signal ERROR counts as failure.
+    local signal_failure = signal_str:find('FAILURE') ~= nil or signal_str:find('ERROR') ~= nil
     local has_failure
+    local classify_input = (type(output) == "table") and output or { output = output_str, signal = signal_str }
     if tool and tool.manifest and tool.manifest.classify then
-        local ok, _err = tool.manifest.classify(output_str)
+        local ok, _err = tool.manifest.classify(classify_input)
         has_failure = signal_failure or (not ok)
     else
         has_failure = signal_failure
             or output_str:find('%[PATCH FAILED%]') ~= nil
             or output_str:find('%[ERROR%]') ~= nil
             or output_str:find('%[DISK ERROR%]') ~= nil
+            or output_str:find('%[MCP EXECUTION ERROR%]') ~= nil
+            or output_str:find('%[MCP IPC ERROR%]') ~= nil
     end
     if has_failure then
         self.tool_failures[tool_name] = (self.tool_failures[tool_name] or 0) + 1

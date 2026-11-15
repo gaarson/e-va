@@ -15,14 +15,13 @@ local PATCH_MANIFEST = {
         end
         return true, nil
     end,
-    classify = function(output)
-        if not output then return true, nil end
-        if output:find("[PATCH FAILED]", 1, true) then
-            return false, 'Patch failed to apply'
-        end
-        if output:find("[DISK ERROR]", 1, true) then
-            return false, 'Disk error during patch'
-        end
+    classify = function(result)
+        local output = type(result) == "table" and tostring(result.output or "") or tostring(result or "")
+        local signal = type(result) == "table" and tostring(result.signal or "") or ""
+        if signal == "FAILURE" or signal == "ERROR" then return false, "signal=" .. signal end
+        if output:find("[PATCH FAILED]", 1, true) then return false, 'Patch failed to apply' end
+        if output:find("[DISK ERROR]", 1, true) then return false, 'Disk error during patch' end
+        if output:find("[MCP EXECUTION ERROR]", 1, true) then return false, 'MCP execution error' end
         if output:find("[ERROR]", 1, true) and not output:find("[SUCCESS]", 1, true) then
             return false, 'Patch execution error'
         end

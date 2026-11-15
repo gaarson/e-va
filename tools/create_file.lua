@@ -7,14 +7,13 @@ local CREATE_FILE_MANIFEST = {
         end
         return true, nil
     end,
-classify = function(output)
-        if not output then return true, nil end
-        if output:find("[ERROR]", 1, true) then
-            return false, 'File creation error'
-        end
-        if output:find("[DISK ERROR]", 1, true) then
-            return false, 'Disk error during file creation'
-        end
+classify = function(result)
+        local output = type(result) == "table" and tostring(result.output or "") or tostring(result or "")
+        local signal = type(result) == "table" and tostring(result.signal or "") or ""
+        if signal == "FAILURE" or signal == "ERROR" then return false, "signal=" .. signal end
+        if output:find("[DISK ERROR]", 1, true) then return false, 'Disk error during file creation' end
+        if output:find("[MCP EXECUTION ERROR]", 1, true) then return false, 'MCP execution error' end
+        if output:find("[ERROR]", 1, true) then return false, 'File creation error' end
         return true, nil
     end,
     generate_hint = [[
