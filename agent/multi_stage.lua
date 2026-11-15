@@ -252,6 +252,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     local last_worker_context = nil
     local llm_calls = 0
     local last_executed_cmd = nil
+    local last_signal = nil -- [MSV3:signal-prop] terminal tool signals must survive the episode
     table.insert(tail, { role = "user", content = WORKER_MODE_NOTICE })
     local profile = (intent_params and intent_params.profile) or {}
     local tool_name0 = (intent_params and intent_params.tool_name) or (multi_exec.intent and multi_exec.intent.TOOL) or "unknown"
@@ -334,6 +335,10 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
                 return result
             end)
             local exec_result = ok and res or { output = "[EXECUTION ERROR]: " .. tostring(res), signal = "ERROR" }
+            -- [MSV3:signal-prop] remember terminal signals (delegate_plan / task_complete)
+            if type(exec_result) == "table" and exec_result.signal then
+              last_signal = exec_result.signal
+            end
             -- [MSV2:observe] tool-specific live observation appended to tail
             local observe_fn = profile.observe or ms0.observe
             local observation = nil
@@ -406,7 +411,9 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             end
         end
         local status_line
-        if step.unfinished then
+        if last_signal == "PIPELINE_NEXT_STAGE" then
+          status_line = "STAGE ADVANCE REQUESTED. DO NOT REPEAT THIS OPERATION."
+        elseif step.unfinished then
             status_line = "STATUS: PARTIAL/UNFINISHED (budget or iteration limit). Verify the result before relying on it. DO NOT REPEAT THIS OPERATION blindly."
         elseif profile.read_only or ms0.read_only then
             status_line = "OPERATION COMPLETED SUCCESSFULLY. DO NOT REPEAT THIS OPERATION."
@@ -417,6 +424,11 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             "[MULTI-STAGE RESULT] Tool: %s. Iterations: %d.\n%s\n%s",
             tool_name, step.iterations or 0, status_line, result_summary))
         if multi_exec.save_state then multi_exec:save_state() end
+        -- [MSV3:signal-prop] propagate terminal signal instead of swallowing it
+        if last_signal == "PIPELINE_NEXT_STAGE" then
+          deps.logger.info(string.format("[%s] Terminal signal PIPELINE_NEXT_STAGE propagated.", label))
+          return "PIPELINE_NEXT_STAGE"
+        end
         return "AUTO_LOOP"
     else
         deps.logger.error(string.format("[%s] Error: %s. Rolling back to checkpoint.", label, tostring(step.message)))
@@ -425,8 +437,17 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             for _, c in pairs(multi_exec.tool_failures or {}) do fails = fails + c end
             ctx:record_ms_outcome(tool_name, false, math.max(fails, 1))
         end
-        ctx:add_message(agent_name, "system", string.format(
-            "[MULTI-STAGE ERROR] Tool: %s. Failed: %s", tool_name, tostring(step.message)))
+        -- [MSV3:partial-visible] never hide executions that already ran before the failure
+        local err_summary = string.format("[MULTI-STAGE ERROR] Tool: %s. Failed: %s", tool_name, tostring(step.message))
+        local applied = multi_exec.execution_results and #multi_exec.execution_results or 0
+        if applied > 0 and multi_exec.get_accumulated_result then
+          local acc = multi_exec:get_accumulated_result()
+          if #acc > 2000 then acc = acc:sub(1, 2000) .. "\n...[truncated]" end
+          err_summary = err_summary .. string.format(
+            "\nWARNING: %d execution(s) already ran before the failure. Disk/external state MAY be partially changed. Verify before retrying.\n%s",
+            applied, acc)
+        end
+        ctx:add_message(agent_name, "system", err_summary)
         return "ERROR"
     end
 end

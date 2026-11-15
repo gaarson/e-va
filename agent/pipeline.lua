@@ -136,11 +136,22 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                         if sig == "PIPELINE_NEXT_STAGE" then
                             ui.print_warning("Agent requested next stage. Type '/go' to proceed.")
                         elseif sig == "ERROR" then
-                            -- Roll back to the exact history length before the user message was added.
-                            -- drop_last_message() is wrong here: multi-stage may have appended a summary.
+                            -- [MSV3:keep-engine-sums] roll back the user msg but KEEP engine fact summaries
                             local hist_now = ctx.history[target_agent] or {}
+                            local kept = {}
+                            for i = hist_before + 1, #hist_now do
+                              local c = hist_now[i].content
+                              if type(c) == "string" and c:find("[MULTI-STAGE", 1, true) then
+                                kept[#kept + 1] = hist_now[i]
+                              end
+                            end
                             while #hist_now > hist_before do table.remove(hist_now) end
-                            ui.print_error("Received empty/error response from LLM. Your message was not consumed. Please try again.")
+                            for _, m in ipairs(kept) do hist_now[#hist_now + 1] = m end
+                            if #kept > 0 then
+                              ui.print_error("Turn failed. Engine summaries preserved (state may be partially changed). Your message was not consumed; rephrase or continue.")
+                            else
+                              ui.print_error("Received empty/error response from LLM. Your message was not consumed. Please try again.")
+                            end
                         elseif sig == nil then
                             -- CONVERSATION (nil): normal chat response, no command executed
                             turn = turn + 1
@@ -182,6 +193,19 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                     if sig == "PIPELINE_NEXT_STAGE" then
                         stage_complete = true
                         break
+                    end
+                    -- [MSV3:seq-error] a dead agent must not burn MAX_TURNS in sequential mode
+                    if sig == "ERROR" then
+                        logger.error(string.format("[PIPELINE] Agent '%s' returned ERROR in sequential stage.", agent_name))
+                        if config.PIPELINE_SETTINGS and config.PIPELINE_SETTINGS.ABORT_ON_FATAL then
+                            status_server.update_status({state="aborted"})
+                            ui.print_fatal_block({ Error = "Sequential agent error", Agent = agent_name, Turn = tostring(turn) })
+                            os.exit(1)
+                        else
+                            ui.print_warning("Sequential agent error; advancing to next stage (ABORT_ON_FATAL=false).")
+                            stage_complete = true
+                            break
+                        end
                     end
                 end
             end
