@@ -44,16 +44,29 @@ local PROFILES = {
     success_criteria = "The payload is valid JSON with a non-empty plan array and a descriptive memo.",
   },
 }
+-- [MSV2:contract-v1] manifest.ms is the single source of episode policy.
 local function resolve_profile(tool_name)
-  local manifest = tool_registry.get_manifest(tool_name)
-  local ms = manifest and manifest.ms
-  local base = PROFILES[tool_name] or {}
-  return {
-    target = (ms and ms.target) or base.target or "none",
-    has_payload = (ms and ms.has_payload) or base.has_payload or default_has_payload,
-    success_criteria = (ms and ms.success_criteria) or base.success_criteria
-      or string.format("Tool '%s' executes successfully without errors. The payload is syntactically valid and produces the expected result.", tool_name),
-  }
+    local manifest = tool_registry.get_manifest(tool_name)
+    local ms = manifest and manifest.ms
+    local base = PROFILES[tool_name] or {}
+    local policy = (ms and ms.policy) or {}
+    return {
+        target = (ms and ms.target) or base.target or "none",
+        has_payload = (ms and ms.has_payload) or base.has_payload or default_has_payload,
+        success_criteria = (ms and ms.success_criteria) or base.success_criteria
+            or string.format("Tool '%s' executes successfully without errors. The payload is syntactically valid and produces the expected result.", tool_name),
+        dedup = (ms and ms.dedup) or base.dedup or ((ms and ms.target or base.target) == "first_line" and "target" or "exact"),
+        read_only = (ms and ms.read_only) or false,
+        policy = {
+            max_steps = policy.max_steps or 1,
+            hitl_on_mutate = policy.hitl_on_mutate or false,
+            retry_on_fail = (policy.retry_on_fail ~= false),
+        },
+        build_context = ms and ms.build_context or nil,
+        observe = ms and ms.observe or nil,
+        crystallize = ms and ms.crystallize or nil,
+        is_mutation = manifest and manifest.is_mutation or false,
+    }
 end
 -- Tool outputs and engine injections are stored as role="user" but are NOT the task.
 local NOISE_PREFIXES = {
@@ -195,6 +208,7 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
       payload_hint = payload_hint,
       success_criteria = profile.success_criteria,
       file_path = file_path,
+      profile = profile, -- [MSV2:profile-passthrough]
     },
   }
 end

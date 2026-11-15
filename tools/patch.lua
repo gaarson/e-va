@@ -69,6 +69,13 @@ TOOL-SPECIFIC REVIEW CHECKS FOR `patch`:
     multi_stage_docs = [[
 This tool is marked [MS] (Multi-Stage). When you see this tag, use the SHORT-FORM command: output ONLY `patch:file/path` WITHOUT any SEARCH/REPLACE blocks. The system will automatically guide you through Intent → Generate → Review to produce the correct payload. DO NOT include SEARCH/REPLACE blocks in your initial command — the multi-stage pipeline will generate them for you after you specify the goal and file path.
 ]],
+    ms = {
+        target = "first_line",
+        dedup = "target",
+        read_only = false,
+        policy = { max_steps = 1, hitl_on_mutate = false, retry_on_fail = true },
+        success_criteria = "The SEARCH/REPLACE blocks match the actual file content exactly. The patch applies without [PATCH FAILED]. The resulting file is syntactically valid.",
+    },
 }
 
 local function register(registry)

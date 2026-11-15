@@ -134,6 +134,21 @@ end
 function M:build_generate_system_context()
     local tool_name = self.intent and self.intent.TOOL or ""
     local tool = registry.tools[tool_name]
+    -- [MSV2:build-context-hook] tool-specific ground truth (files OR live observations)
+    local ms = tool and tool.manifest and tool.manifest.ms
+    if ms and type(ms.build_context) == "function" then
+        local ok, custom = pcall(ms.build_context, self.ctx, self.intent or {})
+        if ok and type(custom) == "string" and custom ~= "" then
+            local hint0 = ""
+            if tool.manifest.generate_hint then
+                hint0 = type(tool.manifest.generate_hint) == "function" and tool.manifest.generate_hint() or tool.manifest.generate_hint
+            end
+            return parsers.render(self.prompts.generate_system or prompts.DEFAULT_GENERATE_SYSTEM, {
+                context_block = "\n" .. custom,
+                tool_specific_hint = hint0 ~= "" and ("\n" .. hint0) or "",
+            })
+        end
+    end
     local tool_hint = ""
     if tool and tool.manifest then
         if type(tool.manifest.generate_hint) == "function" then
@@ -390,7 +405,8 @@ function M:feed_response(llm_response)
         end
         self.intent     = intent
         self.intent_raw = intent.raw
-        if (intent.TOOL == "patch" or intent.TOOL == "create_file") and intent.FILE_PATH and utils.trim(intent.FILE_PATH) ~= "" then
+        local m0 = registry.get_manifest(intent.TOOL)
+        if ((m0 and m0.ms and m0.ms.target == "first_line") or intent.TOOL == "patch" or intent.TOOL == "create_file") and intent.FILE_PATH and utils.trim(intent.FILE_PATH) ~= "" then
             self.file_path = utils.trim(intent.FILE_PATH)
         end
         self.state      = states.STATES.INTENT_READY
@@ -420,7 +436,8 @@ function M:feed_response(llm_response)
         self.state   = states.STATES.COMMAND_READY
         local effective_payload = self.payload
 
-        if (self.intent.TOOL == "patch" or self.intent.TOOL == "create_file") and self.file_path and self.file_path ~= "" then
+        local m1 = registry.get_manifest(self.intent.TOOL)
+        if ((m1 and m1.ms and m1.ms.target == "first_line") or self.intent.TOOL == "patch" or self.intent.TOOL == "create_file") and self.file_path and self.file_path ~= "" then
             if self.payload:sub(1, #self.file_path) ~= self.file_path then
                 effective_payload = self.file_path .. "\n" .. self.payload
             end

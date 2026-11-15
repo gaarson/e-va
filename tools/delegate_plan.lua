@@ -54,6 +54,13 @@ TOOL-SPECIFIC REVIEW CHECKS FOR `delegate_plan`:
     multi_stage_docs = [[
 This tool is marked [MS] (Multi-Stage). When you see this tag, use the SHORT-FORM command: output ONLY `delegate_plan:` WITHOUT any JSON payload. The system will automatically guide you through Intent → Generate → Review to produce the correct payload. DO NOT include JSON in your initial command — the multi-stage pipeline will generate it for you after you specify the goal and delegation scope.
 ]],
+    ms = {
+        target = "none",
+        dedup = "none",
+        read_only = false,
+        policy = { max_steps = 1, retry_on_fail = true },
+        success_criteria = "The payload is valid JSON with a non-empty plan array and a descriptive memo.",
+    },
 }
 local function register(registry)
     registry.register("delegate_plan", "Delegates execution plan to next agent (CODER). Auto-loads up to 15 target files into context (max 15000 tokens each) and pins them. Triggers PIPELINE_NEXT_STAGE signal.", "||| COMMAND |||\ndelegate_plan:\n{\n  \"plan\": [{\"file\": \"src/main.c\", \"instruction\": \"Fix bounds checking in array access\"}],\n  \"memo\": \"The CODER agent is BLIND. This memo is their ONLY context. Include: what to do, why, exact file paths, expected behavior, constraints, and any relevant code snippets or patterns.\"\n}\n||| END_COMMAND |||\n\nJSON SCHEMA:\n{\n  \"plan\": [{\"file\": \"<path>\", \"instruction\": \"<atomic task>\"}],\n  \"memo\": \"<rich context string>\"\n}\n\nRULES:\n- 'plan' must be non-empty array. Each item needs 'file' and 'instruction'.\n- 'memo' is CRITICAL: the receiving agent sees ONLY this + auto-loaded files.\n- Instructions must be atomic and verifiable.\n- Backticks in JSON are stripped before parsing.\n\nSIDE-EFFECTS:\n- Auto-loads up to 15 files from plan into knowledge_base (max 15000 tokens/file).\n- All loaded files are PINNED (survive context compression).\n- Sets ctx.execution_plan and ctx.current_task_index=1.\n- Returns signal PIPELINE_NEXT_STAGE (advances pipeline).\n- MS SHORT-FORM: 'delegate_plan:' (no JSON) routes to multi-stage pipeline.", function(args, ctx, agent_name)
