@@ -111,7 +111,9 @@ static int l_mcp_read(lua_State *L) {
     }
 
     time_t start_time = time(NULL);
-    int timeout_sec = 30;
+    int timeout_sec = (int)luaL_optinteger(L, 2, 30);
+    if (timeout_sec < 1) timeout_sec = 1;
+    if (timeout_sec > 600) timeout_sec = 600;
 
     while (1) {
         // 1. Ищем \n в уже накопленном буфере

@@ -20,7 +20,7 @@ local function rpc_call(proc, method, params)
 
     while true do
         -- logger.info(string.format("[LUA-DEBUG] Waiting for IPC read on method '%s'...", method))
-        local raw_res = ipc.mcp_read(proc)
+        local raw_res = ipc.mcp_read(proc, M.read_timeout or 30)
         -- logger.info(string.format("[LUA-DEBUG] IPC read returned type: %s", type(raw_res)), raw_res)
 
         if not raw_res then return nil, "Pipe closed or server crashed" end
@@ -99,6 +99,7 @@ function M.execute_tool(proc, tool_name, json_args_string, ctx)
         end
     end
 
+    M.read_timeout = (ctx and ctx.config and ctx.config.LIMITS and ctx.config.LIMITS.MCP_READ_TIMEOUT) or 30
     local res, err = rpc_call(proc, "tools/call", {
         name = tool_name,
         arguments = args_table
