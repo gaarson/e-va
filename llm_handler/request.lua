@@ -261,7 +261,8 @@ function M.send_request(profile, messages, options)
             local ct = u.completion_tokens or 0
             local ps = u.prompt_tokens_per_sec or 0
             local cs = u.completion_tokens_per_sec or 0
-            logger.info(string.format('[USAGE] Prompt: %d tok, Completion: %d tok, P-Speed: %.1f t/s, C-Speed: %.1f t/s', pt, ct, ps, cs))
+            logger.info(string.format('[USAGE] Prompt: %d tok, Completion: %d tok, P-Speed: %.1f t/s, C-Speed: %.1f t/s, Cached: %s',
+                pt, ct, ps, cs, tostring(u.prompt_tokens_details and u.prompt_tokens_details.cached_tokens)))
         end
         dedup._in_flight_requests[req_hash] = nil
         return response

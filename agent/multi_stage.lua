@@ -237,6 +237,17 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         prefix = ctx:build_context(agent_name, agent_cfg, available_tokens).messages
     end
     local prefix_len = #prefix
+    -- [MSV2:cache-metrics] cheap prefix fingerprint for cache-hit diagnostics
+    do
+        local h, chars = 5381, 0
+        for i = 1, prefix_len do
+            local c = prefix[i].content
+            local n = type(c) == "string" and #c or 0
+            chars = chars + n
+            h = (h * 33 + n + i) % 4294967295
+        end
+        deps.logger.info(string.format("[%s] prefix fingerprint=%08x msgs=%d chars=%d", label, h, prefix_len, chars))
+    end
     local tail = {}
     local last_worker_context = nil
     local llm_calls = 0
@@ -277,6 +288,10 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             if not content then abort_reason = why; break end
             if rd and rd.usage and multi_exec.account_usage then
                 multi_exec:account_usage(rd.usage.prompt_tokens, rd.usage.completion_tokens)
+            end
+            if rd and rd.usage and rd.usage.prompt_tokens_details then
+                deps.logger.info(string.format("[%s] cache: cached_tokens=%s prompt_tokens=%s",
+                    label, tostring(rd.usage.prompt_tokens_details.cached_tokens), tostring(rd.usage.prompt_tokens)))
             end
             table.insert(tail, { role = "assistant", content = content })
             step = multi_exec:feed_response(content)
