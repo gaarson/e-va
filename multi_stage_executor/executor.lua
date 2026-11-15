@@ -706,4 +706,107 @@ function M:save_state()
     local f = io.open(state_file, "w")
     if f then f:write(encoded); f:close() end
 end
+-- ============================================================================
+-- [MSV2:episode-ext] read-only autopilot + observation + crystallization
+-- ============================================================================
+function M:start_readonly(task, tool_name, payload, profile)
+    self:reset()
+    self.task = task
+    self.intent = { GOAL = task or "", TOOL = tool_name, FILE_PATH = "", PAYLOAD_HINT = "", SUCCESS_CRITERIA = (profile and profile.success_criteria) or "", raw = "GOAL: " .. (task or "") .. "\nTOOL: " .. tool_name }
+    self.intent_raw = self.intent.raw
+    self.payload = payload
+    self.readonly_profile = profile or {}
+    self.readonly_steps = 0
+    self.observations = {}
+    self.state = states.STATES.COMMAND_READY
+    self.iteration = 1
+    return { stage = "execute", tool = tool_name, payload = payload }
+end
+function M:feed_readonly_result(result, observation)
+    local output_str = type(result) == "table" and tostring(result.output or "") or tostring(result or "")
+    local signal_str = type(result) == "table" and tostring(result.signal or "") or ""
+    local tool = registry.tools[self.intent.TOOL]
+    local ok = true
+    if tool and tool.manifest and tool.manifest.classify then
+        ok = tool.manifest.classify(type(result) == "table" and result or { output = output_str, signal = signal_str })
+    elseif signal_str == "FAILURE" or signal_str == "ERROR" then
+        ok = false
+    end
+    self.readonly_steps = self.readonly_steps + 1
+    table.insert(self.execution_results, (ok and "[OK] " or "[FAIL] ") .. output_str)
+    if observation and observation ~= "" then
+        table.insert(self.observations, observation)
+        self.last_result = output_str .. "\n<observation>\n" .. observation .. "\n</observation>"
+    else
+        self.last_result = output_str
+    end
+    if not ok then
+        self.state = states.STATES.ERROR
+        return { stage = "error", message = "Read-only tool failed: " .. output_str:sub(1, 300) }
+    end
+    local max_steps = (self.readonly_profile.policy and self.readonly_profile.policy.max_steps) or 1
+    if self.readonly_steps < max_steps then
+        self.state = states.STATES.REVIEWING
+        return { stage = "next_action", prompt = self:build_next_action_prompt() }
+    end
+    self.state = states.STATES.APPROVED
+    return { stage = "done", result = self:get_crystallized(), iterations = self.readonly_steps }
+end
+function M:build_next_action_prompt()
+    local obs = self.observations[#self.observations] or self.last_result or ""
+    if #obs > 6000 then obs = obs:sub(1, 6000) .. "\n...[truncated]" end
+    return string.format([[
+[NEXT ACTION - READ-ONLY EPISODE]
+Goal: %s
+Tool: %s
+Steps used: %d / %d
+Latest observation:
+<observation>
+%s
+</observation>
+If the goal is satisfied, output exactly: DONE
+Otherwise output ONLY a new JSON payload for the SAME tool to gather the missing data.
+No explanations, no markers, no tool names.]],
+        self.intent.GOAL, self.intent.TOOL, self.readonly_steps,
+        (self.readonly_profile.policy and self.readonly_profile.policy.max_steps) or 1, obs)
+end
+function M:feed_next_action(content)
+    local trimmed = utils.trim(content or "")
+    if trimmed == "" then
+        return { stage = "error", message = "Empty next_action response" }
+    end
+    if trimmed:upper():match("^DONE") then
+        self.state = states.STATES.APPROVED
+        return { stage = "done", result = self:get_crystallized(), iterations = self.readonly_steps }
+    end
+    self.payload = parsers.sanitize_payload(trimmed)
+    self.state = states.STATES.COMMAND_READY
+    return { stage = "execute", tool = self.intent.TOOL, payload = self.payload }
+end
+-- Deterministic crystallization: knowledge, not raw dump.
+function M:get_crystallized()
+    local last = self.last_result or ""
+    if #last > 4000 then last = last:sub(1, 4000) .. "\n...[truncated]" end
+    local fails = 0
+    for _, c in pairs(self.tool_failures or {}) do fails = fails + c end
+    local parts = {
+        string.format("ok=%s tool=%s target=%s steps=%d failed_attempts=%d",
+            tostring(self.state == states.STATES.APPROVED), self.intent and self.intent.TOOL or "?",
+            (self.file_path ~= "" and self.file_path) or "-", self.iteration or 0, fails),
+    }
+    if #self.observations > 0 then
+        local obs = self.observations[#self.observations]
+        if #obs > 2000 then obs = obs:sub(1, 2000) .. "...[truncated]" end
+        table.insert(parts, "key_observation:\n" .. obs)
+    end
+    table.insert(parts, "final_output:\n" .. last)
+    return table.concat(parts, "\n")
+end
+-- Observation hook for mutating episodes: enrich review input.
+function M:attach_observation(observation)
+    if observation and observation ~= "" then
+        self.last_result = (self.last_result or "") .. "\n<observation>\n" .. observation .. "\n</observation>"
+        table.insert(self.observations, observation)
+    end
+end
 return M

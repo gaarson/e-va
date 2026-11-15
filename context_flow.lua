@@ -139,6 +139,9 @@ end
 -- ============================================================================
 -- CONTEXT BUILDING (delegates to context.builder)
 -- ============================================================================
+function M:record_ms_outcome(tool_name, ok, fail_streak)
+    return manager.record_ms_outcome(self, tool_name, ok, fail_streak)
+end
 function M:build_context(agent_name, agent_cfg, available_tokens)
     return builder.build_context(self, agent_name, agent_cfg, available_tokens)
 end

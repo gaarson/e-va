@@ -189,6 +189,23 @@ function M.compact(ctx, agent_name)
     _sliding_window(ctx, agent_name)
     _token_budget_check(ctx, agent_name)
 end
+-- [MSV2:cb-feedback] MS episode outcome -> circuit breaker state (consecutive, reset on success)
+function M.record_ms_outcome(ctx, tool_name, ok, fail_streak)
+    local cb = ctx.config and ctx.config.CIRCUIT_BREAKER
+    if not cb or not cb.enabled or not tool_name then return end
+    ctx.circuit_breaker_state = ctx.circuit_breaker_state or {}
+    local e = ctx.circuit_breaker_state[tool_name] or { failures = 0, triggered_turn = nil }
+    if ok then
+        e.failures = 0
+        e.triggered_turn = nil
+    else
+        e.failures = (e.failures or 0) + (fail_streak or 1)
+        if e.failures >= cb.threshold then
+            e.triggered_turn = ctx.current_turn or 0
+        end
+    end
+    ctx.circuit_breaker_state[tool_name] = e
+end
 function M.get_history(ctx, agent_name)
     return ctx.history[agent_name] or {}
 end

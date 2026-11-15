@@ -97,7 +97,12 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
             local cb_entry = ctx.circuit_breaker_state[tool_name_cb]
             if cb_entry and cb_entry.triggered_turn then
                 local cooldown_until = cb_entry.triggered_turn + cb_config.cooldown_turns
-                if ctx.current_turn and ctx.current_turn < cooldown_until then
+                if ctx.current_turn and ctx.current_turn >= cooldown_until then
+                    -- [MSV2:cb-decay] cooldown expired -> reset, no eternal loop
+                    cb_entry.failures = 0
+                    cb_entry.triggered_turn = nil
+                    ctx.circuit_breaker_state[tool_name_cb] = cb_entry
+                elseif ctx.current_turn and ctx.current_turn < cooldown_until then
                     local remaining = cooldown_until - ctx.current_turn
                     local cb_msg = string.format(
                         "[SYSTEM: CIRCUIT BREAKER] Tool '%s' is in cooldown due to repeated failures. " ..

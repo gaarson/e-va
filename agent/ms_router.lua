@@ -209,6 +209,7 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
       success_criteria = profile.success_criteria,
       file_path = file_path,
       profile = profile, -- [MSV2:profile-passthrough]
+      initial_payload = has_payload and payload_body or nil, -- [MSV2:readonly-autopilot]
     },
   }
 end

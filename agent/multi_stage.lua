@@ -247,7 +247,11 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     local manifest0 = tool_registry.get_manifest(tool_name0)
     local ms0 = manifest0 and manifest0.ms or {}
     local step
-    if skip_intent and intent_params then
+    local readonly_mode = (profile.read_only or ms0.read_only) and skip_intent and intent_params
+        and intent_params.initial_payload and multi_exec.start_readonly
+    if readonly_mode then
+        step = multi_exec:start_readonly(last_user_msg, intent_params.tool_name, intent_params.initial_payload, profile)
+    elseif skip_intent and intent_params then
         step = multi_exec:start_task_with_intent(last_user_msg, ctx.file_tree or "",
             intent_params.tool_name, intent_params.payload_hint, intent_params.success_criteria, intent_params.file_path)
     else
@@ -277,9 +281,33 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             table.insert(tail, { role = "assistant", content = content })
             step = multi_exec:feed_response(content)
             if multi_exec.save_state then multi_exec:save_state() end
+        elseif step.stage == "next_action" then
+            table.insert(tail, { role = "user", content = step.prompt })
+            local full_messages = {}
+            for i = 1, prefix_len do full_messages[i] = prefix[i] end
+            for i = 1, #tail do full_messages[#full_messages + 1] = tail[i] end
+            ui.print_ai_prompt(agent_name, "next_action")
+            local content, rd, why = _stage_call(deps, agent_cfg, full_messages, agent_name, label, "next_action", status_server)
+            llm_calls = llm_calls + 1
+            if not content then abort_reason = why; break end
+            if rd and rd.usage and multi_exec.account_usage then
+                multi_exec:account_usage(rd.usage.prompt_tokens, rd.usage.completion_tokens)
+            end
+            table.insert(tail, { role = "assistant", content = content })
+            step = multi_exec:feed_next_action(content)
         elseif step.stage == "execute" then
             deps.logger.info(string.format("[%s EXECUTE] Tool: %s", label, step.tool))
             last_executed_cmd = step.tool .. ":" .. step.payload
+            -- [MSV2:hitl] human gate for mutating MCP actions
+            local pol = profile.policy or ms0.policy or {}
+            if pol.hitl_on_mutate and not (profile.read_only or ms0.read_only) then
+                local ui_sec = require("ui.security_prompt")
+                local allowed, reason = ui_sec.confirm(agent_name .. " wants to execute " .. step.tool, "n")
+                if not allowed then
+                    step = { stage = "error", message = "Denied by user: " .. tostring(reason) }
+                    break
+                end
+            end
             local execution_timeout = (agent_cfg.multi_stage_execution_timeout or 120)
             local ok, res = pcall(function()
                 local start_time = socket.gettime()
@@ -290,13 +318,40 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
                 end
                 return result
             end)
-            if not ok then
-                deps.logger.error(string.format("[%s EXECUTE] Tool execution failed: %s", label, tostring(res)))
-                step = multi_exec:feed_execution_result({ output = "[EXECUTION ERROR]: " .. tostring(res), signal = "ERROR" })
-            else
-                step = multi_exec:feed_execution_result(res)
-                if multi_exec.save_state then multi_exec:save_state() end
+            local exec_result = ok and res or { output = "[EXECUTION ERROR]: " .. tostring(res), signal = "ERROR" }
+            -- [MSV2:observe] tool-specific live observation appended to tail
+            local observe_fn = profile.observe or ms0.observe
+            local observation = nil
+            if type(observe_fn) == "function" then
+                local ook, ores = pcall(observe_fn, ctx, exec_result)
+                if ook and ores then
+                    if type(ores) == "table" then
+                        observation = ores.text or ""
+                        if ores.images and #ores.images > 0 then
+                            local parts = { { type = "text", text = "<observation>\n" .. observation .. "\n</observation>" } }
+                            for _, img in ipairs(ores.images) do
+                                table.insert(parts, { type = "image_url", image_url = { url = "data:" .. (img.mime_type or "image/png") .. ";base64," .. img.base64_data } })
+                            end
+                            table.insert(tail, { role = "user", content = parts })
+                            observation = nil -- already in tail as multipart
+                        end
+                    else
+                        observation = tostring(ores)
+                    end
+                end
             end
+            if observation and observation ~= "" then
+                table.insert(tail, { role = "user", content = "<observation>\n" .. observation .. "\n</observation>" })
+            end
+            if readonly_mode then
+                step = multi_exec:feed_readonly_result(exec_result, observation)
+            else
+                if observation and multi_exec.attach_observation then
+                    multi_exec:attach_observation(observation)
+                end
+                step = multi_exec:feed_execution_result(exec_result)
+            end
+            if multi_exec.save_state then multi_exec:save_state() end
         else
             abort_reason = "Unknown stage: " .. tostring(step.stage)
             break
@@ -308,9 +363,23 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     local tool_name = multi_exec.intent and multi_exec.intent.TOOL or tool_name0
     if step.stage == "done" then
         deps.logger.info(string.format("[%s] Completed in %d iterations, %d LLM calls.", label, step.iterations or 0, llm_calls))
-        local result_summary = tostring(step.result or "")
+        local result_summary
+        if type(profile.crystallize or ms0.crystallize) == "function" then
+            local cok, cres = pcall(profile.crystallize or ms0.crystallize, multi_exec)
+            result_summary = (cok and type(cres) == "string") and cres or tostring(step.result or "")
+        elseif multi_exec.get_crystallized and (readonly_mode or step.unfinished) then
+            result_summary = multi_exec:get_crystallized()
+        else
+            result_summary = tostring(step.result or "")
+        end
         if #result_summary > 6000 then
             result_summary = result_summary:sub(1, 6000) .. '\n...[TRUNCATED - full transcript on disk]'
+        end
+        -- [MSV2:cb-feedback] consecutive-failure feedback with reset-on-success
+        if ctx.record_ms_outcome then
+            local fails = 0
+            for _, c in pairs(multi_exec.tool_failures or {}) do fails = fails + c end
+            ctx:record_ms_outcome(tool_name, true, fails)
         end
         -- [MSV2:dedup-record] policy-aware recording (scoped markers added in TASK 10)
         local dedup_policy = profile.dedup or ms0.dedup or "exact"
@@ -332,6 +401,11 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         return "AUTO_LOOP"
     else
         deps.logger.error(string.format("[%s] Error: %s. Rolling back to checkpoint.", label, tostring(step.message)))
+        if ctx.record_ms_outcome then
+            local fails = 0
+            for _, c in pairs(multi_exec.tool_failures or {}) do fails = fails + c end
+            ctx:record_ms_outcome(tool_name, false, math.max(fails, 1))
+        end
         ctx:add_message(agent_name, "system", string.format(
             "[MULTI-STAGE ERROR] Tool: %s. Failed: %s", tool_name, tostring(step.message)))
         return "ERROR"
