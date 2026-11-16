@@ -10,6 +10,7 @@ function M.process_stream(stream, profile, provider, on_token_cb)
     local buffer = ""
     local was_interrupted = false
     local last_part = nil
+    local last_usage, last_finish = nil, nil -- [MSV5:sticky-fields]
     local STREAM_TIMEOUT = (profile.params and profile.params.stream_timeout) or 600
     local is_timeout = false
     local last_activity_time = cqueues.monotime()
@@ -22,7 +23,13 @@ function M.process_stream(stream, profile, provider, on_token_cb)
     local in_reasoning_ui = false
     local function process_data_line(json_str)
         local ok, part = pcall(json.decode, json, json_str)
-        if ok and part then last_part = part end
+        if ok and part then
+            last_part = part
+            -- [MSV5:sticky-fields] usage-only final chunk must not erase finish_reason
+            if part.usage then last_usage = part.usage end
+            local ch = part.choices and part.choices[1]
+            if ch and ch.finish_reason then last_finish = ch.finish_reason end
+        end
         local c_text, c_reason = provider.extract_stream(json_str)
         -- Reasoning: store separately, show in UI with <thinking> tags but NOT in content
         if c_reason and c_reason ~= "" then
@@ -129,9 +136,9 @@ function M.process_stream(stream, profile, provider, on_token_cb)
     if patcher_core.teardown_esc_monitor then
         patcher_core.teardown_esc_monitor()
     end
-    -- Extract finish_reason from the last SSE chunk
-    local finish_reason = nil
-    if last_part and last_part.choices and last_part.choices[1] then
+    -- [MSV5:sticky-fields] use sticky finish_reason (survives trailing usage-only chunk)
+    local finish_reason = last_finish
+    if not finish_reason and last_part and last_part.choices and last_part.choices[1] then
         finish_reason = last_part.choices[1].finish_reason
     end
     if finish_reason then
@@ -175,7 +182,7 @@ function M.process_stream(stream, profile, provider, on_token_cb)
         interrupted = was_interrupted,
         timed_out = is_timeout,
         finish_reason = finish_reason,
-        usage = last_part and last_part.usage or nil
+        usage = last_usage or (last_part and last_part.usage) or nil -- [MSV5:sticky-fields]
     }
 end
 return M
