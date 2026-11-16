@@ -414,6 +414,20 @@ The same matcher (`tool_registry.is_ms_tool`) drives routing, the `[MS]` manifes
 ### 5.12 Message kinds (MSV4)
 History messages may carry `kind="tool"|"engine"`. Task-context selection filters by kind first,
 prefix heuristics remain as fallback for legacy snapshots. Kinds survive state snapshots.
+### 5.13 Reasoning echo (MSV5)
+`CONTEXT_FLOW.context_injection.reasoning_echo = {enabled, max_thoughts, max_chars, max_turn_age}`. Agent thoughts are tagged with the agent name; the echo is injected into the recency block (end of prompt, KV-safe). For multi-stage workers: `multi_stage_reasoning_echo=false` disables thinking in tail; `multi_stage_reasoning_chars` caps the length.
+### 5.14 Window quantum (MSV5)
+`context_injection.window_quantum` (default 8): the prefix head moves in quanta, not one message per turn. Setting to `1` restores old greedy behavior. Tradeoff: up to Q−1 messages of context are dropped in exchange for stable cache hits across turns.
+### 5.15 Mutation domain (MSV5)
+`manifest.ms.mutation_domain` — `"disk" | "external" | "none"`. Determines the summary wording after a multi-stage episode (e.g., "APPLIED TO DISK" vs. "EXECUTED EXTERNALLY").
+### 5.16 Other MSV5 features
+- Unified `classify_result` via registry (pcall-guarded).
+- `stream_options.include_usage` + sticky `finish_reason` for accurate token accounting.
+- Image send-ack: images are marked as sent only after a real LLM response arrives. Recovery-strategy injections may re-send on the next turn (accepted tradeoff).
+- HITL parity: manifest `hitl_on_mutate` gate is enforced in the direct lane and fast-path, not just inside episodes.
+- Mid-episode steering: ESC during an episode captures a user correction (TTY-only) and appends it to the tail instead of aborting.
+- Recency cap: `max_recency_tokens` is now enforced; oversized recency blocks are truncated with a marker.
+- `save_state` is called after each multi-stage episode completes.
 ---
 ## 6. CUSTOM AGENTS
 ### 6.1 Overview
@@ -600,6 +614,7 @@ Add `"my_tool"` to an agent's `allowed_tools` to make it available.
 | 3 | No TLS on status server | LOW | Bind to localhost or use reverse proxy for production. |
 | 4 | Single-process model | LOW | No horizontal scaling. One agent instance per container. |
 | 5 | Context window is finite (160K tokens) | INFO | Managed by context_optimizer with compression/eviction. |
+| 6 | Quantized window may drop up to Q-1 messages that formally fit | INFO | Deliberate tradeoff for stable KV-cache hits across turns. Set `window_quantum=1` to disable. |
 ### 7.3 Loop Protection (current)
 `loop_guard.lua` was removed (dead code). Actual protection layers:
 1. Command dedup (scoped MS markers, cleared per plan step)
@@ -610,6 +625,10 @@ Add `"my_tool"` to an agent's `allowed_tools` to make it available.
 6. DENIED outcomes are never recorded as executed (MSV4)
 7. Invalid-command streak persists across turns (MSV4)
 8. Message kinds (`tool`/`engine`) filter task-context selection (MSV4)
+9. HITL parity: manifest `hitl_on_mutate` gate enforced in direct lane and fast-path (MSV5)
+10. Image send-ack: images marked sent only after real LLM response; recovery may re-send (MSV5)
+11. Per-step dedup + circuit breaker inside multi-stage episodes (MSV5)
+12. Mid-episode steering: ESC correction appended to tail instead of aborting (MSV5, TTY-only)
 ---
 ## 8. QUICK REFERENCE
 ### 8.1 Running the Agent
