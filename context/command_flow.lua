@@ -116,6 +116,21 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
             end
         end
     end
+    -- [MSV5:hitl-parity] manifest HITL gate applies in the direct lane too (shell self-gates)
+    do
+        local tn = cmd:match("^([^:]+)")
+        local mf = tn and registry.get_manifest(tn)
+        local ms = mf and mf.ms
+        if ms and ms.policy and ms.policy.hitl_on_mutate and not ms.read_only and tn ~= "shell" then
+            local sp = require("ui.security_prompt")
+            local allowed, reason = sp.confirm(agent_name .. " wants to execute " .. tn, "n")
+            if not allowed then
+                local dmsg = string.format("\n[SYSTEM]: Operation DENIED by user. Reason: %s", tostring(reason))
+                manager.add_message(ctx, agent_name, "user", dmsg, "engine")
+                return { type = "EXECUTED", tool = tn, output = dmsg, signal = "DENIED" }
+            end
+        end
+    end
     -- 3. Execution (wrapped in pcall for safety)
     local tool_name = cmd:match("^([^:]+)")
     local ok, res_or_err = pcall(function()
