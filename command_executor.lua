@@ -79,10 +79,8 @@ function M:parse_command(text)
         table.insert(cmd_lines, lines[i])
     end
 
-    -- Strip trailing backslashes from each body line (LLM tokenizer artifact)
-    for i = 1, #cmd_lines do
-        cmd_lines[i] = cmd_lines[i]:gsub("\\+$", "")
-    end
+    -- [MSV6:body-integrity] body lines are VERBATIM: no backslash stripping.
+    -- Marker lines tolerate trailing backslashes via start_pat/end_pat already.
     -- STRIP OUTER MARKDOWN FENCES ONLY:
     -- Check if the body is wrapped in matching ``` ... ``` fences.
     -- CRITICAL: Never strip backticks that appear inside the payload.
@@ -137,7 +135,6 @@ function M:parse_command(text)
 
     local cmd_body = table.concat(cmd_lines, "\n")
     cmd_body = utils.trim(cmd_body)
-    cmd_body = cmd_body:gsub("\n\n+", "\n")
     if cmd_body == "" then
         return nil, "Command body is empty."
     end
