@@ -148,7 +148,7 @@ local function register(registry)
             local w_ok, w_err = utils.write_file(full_path, new_content)
             if w_ok then
                 ctx:add_file(rel_path, new_content)
-                ctx.file_states[rel_path] = "RECENTLY_MODIFIED"
+                ctx.file_states[rel_path] = "MODIFIED" -- [MSV6:state-vocab]
                 ctx:squash_last_mutation(agent_name)
                 local diff_output = diff_str and diff_str ~= "" and ("\n\n--- UNIFIED DIFF ---\n" .. diff_str) or ""
                 return { output = string.format("\n[SUCCESS]: Applied %d patch block(s) to %s.%s", changes_or_err, rel_path, diff_output), signal = "MUTATION_SUCCESS" }

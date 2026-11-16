@@ -95,7 +95,7 @@ local function register(registry)
         local w_ok, w_err = utils.write_file(full_path, file_content)
         if w_ok then
             ctx:add_file(rel_path, file_content)
-            ctx.file_states[rel_path] = "RECENTLY_MODIFIED"
+            ctx.file_states[rel_path] = "CREATED" -- [MSV6:state-vocab]
             local preview = #file_content > 4000 and (file_content:sub(1, 4000) .. '\n...[truncated]') or file_content
             return { output = string.format("\n[SUCCESS]: Created file %s (%d bytes).\n\n--- FILE CONTENT ---\n%s", rel_path, #file_content, preview), signal = "MUTATION_SUCCESS" }
         else

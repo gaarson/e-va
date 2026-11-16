@@ -414,7 +414,7 @@ end
 function M.get_changes_summary(ctx)
     local parts = {"\n=== CHANGES SUMMARY ==="}
     for path, state in pairs(ctx.file_states) do
-        if state == "RECENTLY_MODIFIED" then
+        if state == "MODIFIED" or state == "CREATED" or state == "RECENTLY_MODIFIED" then -- [MSV6:state-vocab]
             table.insert(parts, string.format("- %s: modified", path))
         end
     end

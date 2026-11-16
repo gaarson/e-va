@@ -339,7 +339,7 @@ function M.inject_handoff_files(ctx, agent_name)
     -- Helper: determine status
     local function get_status(path)
         if ctx.pinned_files[path] then return "PINNED"
-        elseif ctx.file_states[path] == "RECENTLY_MODIFIED" then return "RECENTLY_MODIFIED" end
+        elseif ctx.file_states[path] == "MODIFIED" or ctx.file_states[path] == "CREATED" or ctx.file_states[path] == "RECENTLY_MODIFIED" then return ctx.file_states[path] end -- [MSV6:state-vocab]
         return "READ_ONLY"
     end
     -- Helper: calculate line count
