@@ -74,6 +74,7 @@ function M.get()
         CHARS_PER_TOKEN = 3.5,
         MCP_MAX_OUTPUT_TOKENS = 16000,
         SHELL_TIMEOUT = 60,           -- seconds, hard timeout for non-interactive shell
+        MS_EPISODE_MAX_SECONDS = 300, -- [MSV6:episode-budget] wall-clock cap per ro/mixed episode
     }
 
     cfg.CONTEXT_FLOW = {

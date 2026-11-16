@@ -753,6 +753,16 @@ end
 -- ============================================================================
 -- [MSV2:episode-ext] read-only autopilot + observation + crystallization
 -- ============================================================================
+-- [MSV6:episode-budget] unified budget check for ro/mixed episodes (tokens + wall clock)
+function M:_episode_budget_exhausted()
+    local budget = self:calculate_token_budget()
+    if (self.total_tokens_used or 0) > budget then return true, "token budget" end
+    local pol = self.episode_policy or (self.readonly_profile and self.readonly_profile.policy) or {}
+    local lim = self.ctx and self.ctx.config and self.ctx.config.LIMITS
+    local max_sec = pol.max_seconds or (lim and lim.MS_EPISODE_MAX_SECONDS) or 300
+    if self._episode_started and (os.time() - self._episode_started) > max_sec then return true, "time budget" end
+    return false
+end
 function M:start_readonly(task, tool_name, payload, profile)
     self:reset()
     self.task = task
@@ -762,6 +772,7 @@ function M:start_readonly(task, tool_name, payload, profile)
     self.readonly_profile = profile or {}
     self:_capture_fs() -- [MSV4:artifacts]
     self.readonly_steps = 0
+    self._episode_started = os.time() -- [MSV6:episode-budget]
     self.observations = {}
     self.state = states.STATES.COMMAND_READY
     self.iteration = 1
@@ -788,6 +799,13 @@ function M:feed_readonly_result(result, observation)
     if not ok then
         self.state = states.STATES.ERROR
         return { stage = "error", message = "Read-only tool failed: " .. output_str:sub(1, 300) }
+    end
+    -- [MSV6:episode-budget] stop honestly when tokens/time are exhausted
+    local exhausted, why = self:_episode_budget_exhausted()
+    if exhausted then
+        self.state = states.STATES.APPROVED
+        return { stage = "done", result = self:get_crystallized(), iterations = self.readonly_steps,
+            unfinished = true, forced_approval = true, budget_reason = why }
     end
     local max_steps = (self.readonly_profile.policy and self.readonly_profile.policy.max_steps) or 1
     if self.readonly_steps < max_steps then
@@ -860,6 +878,13 @@ function M:feed_next_action(content)
         prompt = self:build_next_action_prompt() .. "\n\n[VALIDATION ERROR] " .. tostring(verr) .. "\nOutput a corrected JSON payload or DONE." }
     end
     self._na_retries = 0
+    -- [MSV6:episode-budget]
+    local exhausted, why = self:_episode_budget_exhausted()
+    if exhausted then
+        self.state = states.STATES.APPROVED
+        return { stage = "done", result = self:get_crystallized(), iterations = self.readonly_steps,
+            unfinished = true, forced_approval = true, budget_reason = why }
+    end
     self.payload = payload
     self.state = states.STATES.COMMAND_READY
     return { stage = "execute", tool = self.intent.TOOL, payload = self.payload }
