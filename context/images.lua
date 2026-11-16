@@ -249,38 +249,13 @@ function M.inject_images_into_messages(ctx, messages)
         })
     end
 
-    local injected = false
-    for i = #messages, 1, -1 do
-        if messages[i].role == "user" then
-            local content = messages[i].content
-            if type(content) == "table" then
-                -- Already a multi-part array: append image parts
-                for _, img_part in ipairs(formatted_images) do
-                    table.insert(content, img_part)
-                end
-            else
-                -- String content: wrap into multi-part array with text + images
-                messages[i].content = {
-                    { type = "text", text = content },
-                    table.unpack(formatted_images)
-                }
-            end
-            injected = true
-            break
-        end
+    -- [MSV6:kv-images] never rewrite historical messages; append a trailing visual message.
+    -- Post-ack the previous prefix stays byte-identical (no mid-history divergence).
+    do
+        local parts = { { type = "text", text = "[VISUAL CONTEXT: " .. #new_images .. " new image(s) attached]" } }
+        for _, p in ipairs(formatted_images) do parts[#parts + 1] = p end
+        table.insert(messages, { role = "user", content = parts })
     end
-
-    -- EDGE CASE: if no user-role message found, prepend one
-    if not injected then
-        table.insert(messages, 1, {
-            role = "user",
-            content = {
-                { type = "text", text = "[SYSTEM: Images attached]" },
-                table.unpack(formatted_images)
-            }
-        })
-    end
-
     -- [MSV5:image-ack] do NOT mark as sent here; caller marks after a real response
     local injected_hashes = {}
     for _, img in ipairs(new_images) do
