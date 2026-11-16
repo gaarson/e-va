@@ -142,7 +142,7 @@ function M.add_image(ctx, base64_data, mime_type)
     local max_imgs = (ctx.config.IMAGE_CONFIG and ctx.config.IMAGE_CONFIG.max_images_per_turn) or 10
     if #ctx.images >= max_imgs then
         logger.warn(string.format("[IMAGE] Image cap reached (%d). Rejecting new image.", max_imgs))
-        return
+        return false -- [MSV5:image-ack]
     end
     -- Compute inline hash for deduplication (sampled: first 256 bytes + every 64th byte)
     local socket = require("socket")
@@ -160,6 +160,7 @@ function M.add_image(ctx, base64_data, mime_type)
     logger.info(string.format("[IMAGE DIAG] add_image hash: b64_len=%d, hash=%s, time=%.4fs", len, hash, hash_elapsed))
     table.insert(ctx.images, { base64_data = base64_data, mime_type = mime_type, hash = hash })
     ctx.images_loaded = true
+    return true -- [MSV5:image-ack]
 end
 
 
@@ -202,7 +203,7 @@ end
 
 function M.inject_images_into_messages(ctx, messages)
     if not ctx.images_loaded or #ctx.images == 0 then
-        return messages, 0
+        return messages, 0, {}
     end
 
     -- Filter out images already sent (dedup by hash)
@@ -215,7 +216,7 @@ function M.inject_images_into_messages(ctx, messages)
     end
 
     if #new_images == 0 then
-        return messages, 0
+        return messages, 0, {}
     end
     local socket = require("socket")
     local t_inject = socket.gettime()
@@ -265,12 +266,12 @@ function M.inject_images_into_messages(ctx, messages)
         })
     end
 
-    -- Update last_sent_image_hashes with newly sent images
+    -- [MSV5:image-ack] do NOT mark as sent here; caller marks after a real response
+    local injected_hashes = {}
     for _, img in ipairs(new_images) do
         local h = img.hash or ""
-        if h ~= "" then ctx.last_sent_image_hashes[h] = true end
+        if h ~= "" then table.insert(injected_hashes, h) end
     end
-
     -- Calculate total image tokens using OpenAI tile-based model
     -- Low-res (short side < 768px, both <= 2048px): 85 tokens flat
     -- High-res: 85 + 170 * num_tiles (each tile is 512x512)
@@ -309,7 +310,7 @@ function M.inject_images_into_messages(ctx, messages)
     end
     local inject_elapsed = socket.gettime() - t_inject
     logger.info(string.format("[IMAGE DIAG] inject_images_into_messages completed: %.3fs elapsed", inject_elapsed))
-    return messages, total_image_tokens
+    return messages, total_image_tokens, injected_hashes -- [MSV5:image-ack]
 end
 -- ============================================================================
 -- IMAGE SUMMARY (for agent awareness in recency block)

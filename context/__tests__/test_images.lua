@@ -150,7 +150,7 @@ describe("inject_images_into_messages", function()
         assert.is_true(type(result[#result].content) == "string",
             "Content should stay string when no new images")
     end)
-    it("updates last_sent_image_hashes after injection", function()
+    it("returns pending hashes; caller marks after response", function()
         local img = make_img({ hash = "track_me" })
         local ctx = make_ctx({
             images = { img },
@@ -158,9 +158,11 @@ describe("inject_images_into_messages", function()
             last_sent_image_hashes = {},
         })
         local messages = { { role = "user", content = "Hi" } }
-        images.inject_images_into_messages(ctx, messages)
-        assert.is_true(ctx.last_sent_image_hashes["track_me"] == true,
-            "Hash should be marked as sent after injection")
+        local msgs, _, hashes = images.inject_images_into_messages(ctx, messages)
+        assert.is_nil(ctx.last_sent_image_hashes["track_me"], "inject must NOT mark as sent")
+        assert.equals("track_me", hashes[1], "inject must return pending hashes")
+        ctx.last_sent_image_hashes[hashes[1]] = true  -- caller ack
+        assert.is_true(ctx.last_sent_image_hashes["track_me"])
     end)
     it("returns 0 tokens when no images to inject", function()
         local ctx = make_ctx({
