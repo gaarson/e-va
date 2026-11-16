@@ -273,7 +273,6 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     local step
     local readonly_mode = (profile.read_only or ms0.read_only) and skip_intent and intent_params
         and intent_params.initial_payload and multi_exec.start_readonly
-    multi_exec.episode_policy = profile.policy or ms0.policy or {} -- [MSV3:retry-policy]
     if readonly_mode then
         -- [MSV3:ro-bare] empty args on an MCP child would hit lazy-docs; use {} instead
         local ro_payload = intent_params.initial_payload
@@ -288,6 +287,8 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     else
         step = multi_exec:start_task(last_user_msg, ctx.file_tree or "")
     end
+    -- [MSV4:policy-after-start] start_* calls reset(); assign policy AFTER them
+    multi_exec.episode_policy = profile.policy or ms0.policy or {}
     local abort_reason = nil
     local saved_max_tokens = agent_cfg.params and agent_cfg.params.max_tokens -- [MSV3:length-recover]
     while step.stage ~= "done" and step.stage ~= "error" do
@@ -342,22 +343,19 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         elseif step.stage == "execute" then
             deps.logger.info(string.format("[%s EXECUTE] Tool: %s", label, step.tool))
             last_executed_cmd = step.tool .. ":" .. step.payload
-            -- [MSV3:sanitize-parity] block dangerous shell commands (sudo, rm -rf, curl|sh)
+            -- [MSV4:sanitize-parity] shared sanitizer + tool authorization (same rules as direct lane)
             do
               local _tn = deps.utils.trim(last_executed_cmd:match("^([^:]+)") or "")
+              local _args = last_executed_cmd:sub(#_tn + 2)
+              local _acfg = ctx.config and ctx.config.AGENTS and ctx.config.AGENTS[agent_name]
+              if _acfg and _acfg.allowed_tools and not tool_registry.is_tool_allowed(_acfg, _tn) then
+                step = { stage = "error", message = "Command rejected: Unauthorized tool '" .. _tn .. "'." }
+                break
+              end
               if _tn == "shell" then
-                local _args = last_executed_cmd:sub(#_tn + 2)
-                local _blocked = false
-                local _reason = ""
-                if _args:match("sudo%s+") then _blocked, _reason = true, "uses sudo" end
-                if not _blocked and _args:match("rm%s+-rf%s+/?$") then _blocked, _reason = true, "rm -rf on root" end
-                if not _blocked and _args:match(">+/etc/") then _blocked, _reason = true, "redirects to /etc/" end
-                if not _blocked and _args:match(">+/usr/bin/") then _blocked, _reason = true, "redirects to /usr/bin/" end
-                if not _blocked and _args:match("curl[^|]*%|%s*(/bin/)?(ba)?sh") then _blocked, _reason = true, "pipe curl to shell" end
-                if not _blocked and _args:match("wget[^|]*%|%s*(/bin/)?(ba)?sh") then _blocked, _reason = true, "pipe wget to shell" end
-                if _blocked then
-                  deps.logger.error(string.format("[SANITIZE BLOCKED] Dangerous shell command: %s", _reason))
-                  step = { stage = "error", message = "Command rejected: " .. _reason }
+                local sok, serr = require("command_executor").sanitize_shell_command(_args)
+                if not sok then
+                  step = { stage = "error", message = "Command rejected: " .. tostring(serr) }
                   break
                 end
               end
@@ -404,6 +402,16 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
               end
               last_exec_ok = m_ok
             end
+            -- [MSV4:denied-detect] denial is NOT success: no dedup, no CB reset, honest summary
+            local exec_denied = false
+            if type(exec_result) == "table" then
+              local _sig = tostring(exec_result.signal or "")
+              local _out = tostring(exec_result.output or "")
+              if _sig == "DENIED" or _out:find("[SECURITY DENY]", 1, true) or _out:find("Command execution DENIED", 1, true) then
+                exec_denied = true
+                last_exec_ok = false
+              end
+            end
             -- [MSV2:observe] tool-specific live observation appended to tail
             local observe_fn = profile.observe or ms0.observe
             local observation = nil
@@ -441,7 +449,11 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             if observation and observation ~= "" then
                 table.insert(tail, { role = "user", content = "<observation>\n" .. observation .. "\n</observation>" })
             end
-            if readonly_mode then
+            if exec_denied then
+                -- [MSV4:denied-done] finish honestly without review/retry
+                step = { stage = "done", denied = true, iterations = multi_exec.iteration or 1,
+                    result = "[NOT EXECUTED] " .. tostring(exec_result.output or "") }
+            elseif readonly_mode then
                 step = multi_exec:feed_readonly_result(exec_result, observation)
             else
                 if observation and multi_exec.attach_observation then
@@ -500,7 +512,9 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             end
         end
         local status_line
-        if last_signal == "PIPELINE_NEXT_STAGE" then
+        if step.denied then
+          status_line = "OPERATION WAS NOT EXECUTED (DENIED by user or security policy). Do NOT claim success. Choose a different approach or ask the user."
+        elseif last_signal == "PIPELINE_NEXT_STAGE" then
           status_line = "STAGE ADVANCE REQUESTED. DO NOT REPEAT THIS OPERATION."
         elseif step.unfinished then
             status_line = "STATUS: PARTIAL/UNFINISHED (budget or iteration limit). Verify the result before relying on it. DO NOT REPEAT THIS OPERATION blindly."

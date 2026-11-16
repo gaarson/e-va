@@ -188,10 +188,12 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
                 ctx.circuit_breaker_state[tool_name] = cb_entry
             end
         else
-            -- Success: reset failure counter
-            cb_entry.failures = 0
-            cb_entry.triggered_turn = nil
-            ctx.circuit_breaker_state[tool_name] = cb_entry
+            -- Success: reset failure counter (DENIED is neutral: keep streak) [MSV4:denied-neutral]
+            if res.signal ~= "DENIED" then
+                cb_entry.failures = 0
+                cb_entry.triggered_turn = nil
+                ctx.circuit_breaker_state[tool_name] = cb_entry
+            end
         end
     end
     -- Add result to history as user/system

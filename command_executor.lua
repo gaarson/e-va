@@ -172,6 +172,10 @@ local function _sanitize_shell_command(args)
     end
     return true, nil
 end
+-- [MSV4:sanitize-export] shared shell sanitizer (single source of truth for MS lane)
+function M.sanitize_shell_command(args)
+    return _sanitize_shell_command(args)
+end
 -- Input sanitization: validate patch command has proper SEARCH/REPLACE blocks
 local function _validate_patch_format(args)
     if not args then return false, "Patch command has no arguments" end

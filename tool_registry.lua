@@ -79,7 +79,7 @@ function M.execute(action_string, ctx, agent_name)
         return { output = "\n[ERROR]: Unknown command '" .. cmd_name .. "'.", signal = nil }
     end
     if not is_tool_allowed(agent_cfg, cmd_name) then
-        return { output = "\n[SECURITY DENY]: Agent '" .. agent_name .. "' is not authorized to use tool '" .. cmd_name .. "'.", signal = nil }
+        return { output = "\n[SECURITY DENY]: Agent '" .. agent_name .. "' is not authorized to use tool '" .. cmd_name .. "'.", signal = "DENIED" } -- [MSV4:denied-signal]
     end
     -- MCP PARENT: bare call → list all sub-commands
     if tool.is_mcp and cmd_args == "" then

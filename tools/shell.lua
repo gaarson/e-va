@@ -84,9 +84,9 @@ local function register(registry)
             local allowed, reason = ui.security_prompt.confirm_execution(agent_name, cmd)
             if not allowed then
                 if reason == "denied" then
-                    return { output = "\n[SYSTEM]: Command execution DENIED by user." }
+                    return { output = "\n[SYSTEM]: Command execution DENIED by user.", signal = "DENIED" } -- [MSV4:denied-signal]
                 end
-                return { output = string.format("\n[SYSTEM]: Command execution DENIED. Reason: %s", reason) }
+                return { output = string.format("\n[SYSTEM]: Command execution DENIED. Reason: %s", reason), signal = "DENIED" } -- [MSV4:denied-signal]
             end
             if interactive then
                 -- Start interactive session
