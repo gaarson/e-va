@@ -43,7 +43,7 @@ local function print_crash_report(code)
     ui.crash_report.print_crash_report(code, st)
 end
 os.exit = function(code)
-    print_crash_report(code)
+    if code ~= 0 then print_crash_report(code) end -- [MSV6:exit-report]
     status_server.stop()
     json_logger.flush()
     orig_exit(code)

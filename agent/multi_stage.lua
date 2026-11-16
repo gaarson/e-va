@@ -367,6 +367,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             for i = 1, #tail do full_messages[#full_messages + 1] = tail[i] end
             deps.logger.info(string.format("[%s %s] LLM call #%d (prefix=%d msgs, tail=%d msgs)", label, step.stage, llm_calls + 1, prefix_len, #tail))
             ui.print_ai_prompt(agent_name, step.stage)
+            status_server.update_status({ agent_name = agent_name, current_stage = label .. ":" .. tostring(step.stage), state = "running" }) -- [MSV6:episode-status]
             local content, rd, why = _stage_call(deps, agent_cfg, full_messages, agent_name, label, step.stage, status_server, tail, prefix)
             llm_calls = llm_calls + 1
             if not content then abort_reason = why; break end
@@ -390,6 +391,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             for i = 1, prefix_len do full_messages[i] = prefix[i] end
             for i = 1, #tail do full_messages[#full_messages + 1] = tail[i] end
             ui.print_ai_prompt(agent_name, "next_action")
+            status_server.update_status({ agent_name = agent_name, current_stage = label .. ":next_action", state = "running" }) -- [MSV6:episode-status]
             local content, rd, why = _stage_call(deps, agent_cfg, full_messages, agent_name, label, "next_action", status_server, tail, prefix)
             llm_calls = llm_calls + 1
             if not content then abort_reason = why; break end
