@@ -368,6 +368,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             local cur_ms = (cur_mf and cur_mf.ms) or {}
             local cur_pol = cur_ms.policy or profile.policy or ms0.policy or {}
             local cur_ro = cur_ms.read_only or false
+            multi_exec.episode_policy = cur_pol -- [MSV5:per-step-retry] executor must see CURRENT tool policy
             if cur_pol.hitl_on_mutate and not cur_ro then
                 local ui_sec = require("ui.security_prompt")
                 local allowed, reason = ui_sec.confirm(agent_name .. " wants to execute " .. step.tool, "n")
@@ -500,19 +501,23 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         if #result_summary > 6000 then
             result_summary = result_summary:sub(1, 6000) .. '\n...[TRUNCATED - full transcript on disk]'
         end
-        -- [MSV2:cb-feedback] consecutive-failure feedback with reset-on-success
+        -- [MSV5:cb-per-tool] record failures per tool; reset only the tool that really succeeded
         if ctx.record_ms_outcome then
-            local fails = 0
-            for _, c in pairs(multi_exec.tool_failures or {}) do fails = fails + c end
-            ctx:record_ms_outcome(tool_name, last_exec_ok, fails) -- [MSV3:dedup-ok] reset only on real success
+            for t, c in pairs(multi_exec.tool_failures or {}) do
+                if c > 0 and t ~= tool_name then ctx:record_ms_outcome(t, false, c) end
+            end
+            local own = (multi_exec.tool_failures or {})[tool_name] or 0
+            ctx:record_ms_outcome(tool_name, last_exec_ok, last_exec_ok and 0 or math.max(own, 1))
         end
-        -- [MSV2:dedup-record] policy-aware recording (scoped markers added in TASK 10)
-        local dedup_policy = profile.dedup or ms0.dedup or "exact"
+        -- [MSV5:per-step-dedup] record under the LAST executed tool's own dedup policy
+        local last_tool_name = last_executed_cmd and (last_executed_cmd:match("^([^:]+)") or tool_name) or tool_name
+        local last_ms = (tool_registry.get_manifest(last_tool_name) or {}).ms or {}
+        local dedup_policy = last_ms.dedup or profile.dedup or ms0.dedup or "exact"
         if dedup_policy ~= "none" and last_executed_cmd and last_exec_ok and ctx.add_executed_command then
             ctx:add_executed_command(last_executed_cmd)
             if dedup_policy == "target" and ctx.add_ms_executed then
                 local fp = multi_exec.file_path
-                ctx:add_ms_executed(tool_name .. ((fp and fp ~= "") and (":" .. fp) or ""))
+                ctx:add_ms_executed(last_tool_name .. ((fp and fp ~= "") and (":" .. fp) or ""))
             end
         end
         local status_line
@@ -542,9 +547,11 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     else
         deps.logger.error(string.format("[%s] Error: %s. Rolling back to checkpoint.", label, tostring(step.message)))
         if ctx.record_ms_outcome then
-            local fails = 0
-            for _, c in pairs(multi_exec.tool_failures or {}) do fails = fails + c end
-            ctx:record_ms_outcome(tool_name, false, math.max(fails, 1))
+            for t, c in pairs(multi_exec.tool_failures or {}) do -- [MSV5:cb-per-tool]
+                if c > 0 and t ~= tool_name then ctx:record_ms_outcome(t, false, c) end
+            end
+            local own = (multi_exec.tool_failures or {})[tool_name] or 0
+            ctx:record_ms_outcome(tool_name, false, math.max(own, 1))
         end
         -- [MSV3:partial-visible] never hide executions that already ran before the failure
         local err_summary = string.format("[MULTI-STAGE ERROR] Tool: %s. Failed: %s", tool_name, tostring(step.message))
