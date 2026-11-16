@@ -366,6 +366,7 @@ function M:start_task_with_intent(task, project_context, tool_name, payload_hint
     }
 
     self.intent_raw = self.intent.raw
+    self._tools_used = { [tool_name] = true } -- [MSV6:crystal-v2]
     self.state      = states.STATES.INTENT_READY
     self.iteration  = 1
     return { stage = "generate", system_context = self:build_generate_system_context(), prompt = self:build_generate_user_message() }
@@ -771,6 +772,7 @@ function M:start_readonly(task, tool_name, payload, profile)
     self.intent_raw = self.intent.raw
     self.payload = payload
     self.readonly_profile = profile or {}
+    self._tools_used = { [tool_name] = true } -- [MSV6:crystal-v2]
     self:_capture_fs() -- [MSV4:artifacts]
     self.readonly_steps = 0
     self._episode_started = os.time() -- [MSV6:episode-budget]
@@ -907,6 +909,15 @@ function M:_capture_fs()
     local fs = self.ctx and self.ctx.file_states
     if type(fs) == "table" then for k, v in pairs(fs) do self._fs_before[k] = v end end
 end
+-- [MSV6:crystal-v2] mutation domain for the crystallized header
+function M:_mutation_domain()
+    local rp = self.readonly_profile
+    if rp and rp.mutation_domain then return rp.mutation_domain end
+    local mf = registry.get_manifest(self.intent and self.intent.TOOL or "")
+    local ms = mf and mf.ms
+    if ms and ms.mutation_domain then return ms.mutation_domain end
+    return "unknown"
+end
 -- Deterministic crystallization: knowledge, not raw dump.
 function M:get_crystallized()
     local last = self.last_result or ""
@@ -914,8 +925,8 @@ function M:get_crystallized()
     local fails = 0
     for _, c in pairs(self.tool_failures or {}) do fails = fails + c end
     local parts = {
-        string.format("ok=%s tool=%s target=%s steps=%d failed_attempts=%d",
-            tostring(self.state == states.STATES.APPROVED), self.intent and self.intent.TOOL or "?",
+        string.format("ok=%s tool=%s domain=%s target=%s steps=%d failed_attempts=%d",
+            tostring(self.state == states.STATES.APPROVED), self.intent and self.intent.TOOL or "?", self:_mutation_domain(),
             (self.file_path ~= "" and self.file_path) or "-", (self.readonly_steps or self.iteration or 0), fails), -- [MSV4:mixed-episode]
     }
     if #self.observations > 0 then
@@ -942,6 +953,17 @@ function M:get_crystallized()
       local q = self._visual_queued -- [MSV5:image-queue-honesty]
       table.insert(parts, string.format("visual_attachments: %d image(s)%s", self._visual_images,
         (q and q > 0) and string.format(" (%d queued for the main lane)", q) or " (worker-only; not queued)"))
+    end
+    -- [MSV6:crystal-v2] tool chain + reviewer follow_ups
+    if self._tools_used then
+        local names = {}
+        for n in pairs(self._tools_used) do names[#names + 1] = n end
+        if #names > 0 then table.sort(names); table.insert(parts, "tools: " .. table.concat(names, " -> ")) end
+    end
+    if self.review and self.review.correction and self.review.correction ~= "" then
+        local fu = self.review.correction
+        if #fu > 300 then fu = fu:sub(1, 300) .. "..." end
+        table.insert(parts, "follow_ups: " .. fu)
     end
     table.insert(parts, "final_output:\n" .. last)
     return table.concat(parts, "\n")
