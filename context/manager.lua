@@ -214,6 +214,15 @@ end
 function M.is_ms_executed(ctx, key)
     return (ctx.ms_executed or {})[key] == true
 end
+-- [MSV6:dedup-invalidation] a fresh mutation re-opens the short-form for this target
+function M.mark_file_mutated(ctx, path)
+    if not path or path == "" then return end
+    ctx.ms_executed = ctx.ms_executed or {}
+    local suffix = ":" .. path
+    for key in pairs(ctx.ms_executed) do
+        if key:sub(-#suffix) == suffix then ctx.ms_executed[key] = nil end
+    end
+end
 function M.clear_ms_executed(ctx)
     ctx.ms_executed = {}
 end

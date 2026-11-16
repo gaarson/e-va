@@ -162,7 +162,7 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
   if is_dup then
     logger.warn(string.format("[MS ROUTER] Duplicate MS command blocked: %s", tool_name))
     ctx:add_message(agent_name, "user",
-      string.format("[SYSTEM: DUPLICATE COMMAND BLOCKED] Already executed successfully (multi-stage):\n||| COMMAND |||\n%s\n||| END_COMMAND |||\nDo NOT repeat it. Proceed to the next step.", parsed_cmd), "engine") -- [MSV5:dup-echo]
+      string.format("[SYSTEM: DUPLICATE COMMAND BLOCKED] Already executed successfully (multi-stage):\n||| COMMAND |||\n%s\n||| END_COMMAND |||\nDo NOT repeat it blindly. If you need ANOTHER change to this target, issue the FULL command with a new payload.", parsed_cmd), "engine") -- [MSV6:dedup-hint]
     return { action = "duplicate" }
   end
   local payload_body = (profile.target == "first_line") and rest_after_first_line(args) or args

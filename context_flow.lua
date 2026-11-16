@@ -143,6 +143,7 @@ end
 -- ============================================================================
 function M:add_ms_executed(key) return manager.add_ms_executed(self, key) end
 function M:is_ms_executed(key) return manager.is_ms_executed(self, key) end
+function M:mark_file_mutated(path) return manager.mark_file_mutated(self, path) end -- [MSV6:dedup-invalidation]
 function M:clear_ms_executed() return manager.clear_ms_executed(self) end
 function M:record_ms_outcome(tool_name, ok, fail_streak)
     return manager.record_ms_outcome(self, tool_name, ok, fail_streak)
