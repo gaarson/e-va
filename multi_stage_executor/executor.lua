@@ -715,6 +715,7 @@ function M:reset()
     self.budget_retry_done = false
     self._real_usage = false -- [MSV3:budget-v2]
     self._na_retries = 0 -- [MSV3:na-validate]
+    self._ro_retries = 0 -- [MSV6:ro-failures]
     self._visual_images = 0 -- [MSV3:mcp-visual]
     self._visual_queued = 0 -- [MSV5:image-queue-honesty]
     self.episode_policy = nil -- [MSV3:retry-policy]
@@ -797,6 +798,17 @@ function M:feed_readonly_result(result, observation)
         self.last_result = output_str
     end
     if not ok then
+        -- [MSV6:ro-failures] per-tool failure tracking for CB + optional single retry
+        self.tool_failures[self.intent.TOOL] = (self.tool_failures[self.intent.TOOL] or 0) + 1
+        local pol = (self.readonly_profile and self.readonly_profile.policy) or self.episode_policy or {}
+        local max_steps = pol.max_steps or 1
+        local retry_allowed = pol.retry_on_fail ~= false
+        self._ro_retries = self._ro_retries or 0
+        if retry_allowed and self._ro_retries < 1 and self.readonly_steps < max_steps then
+            self._ro_retries = self._ro_retries + 1
+            self.state = states.STATES.COMMAND_READY
+            return { stage = "execute", tool = self.intent.TOOL, payload = self.payload }
+        end
         self.state = states.STATES.ERROR
         return { stage = "error", message = "Read-only tool failed: " .. output_str:sub(1, 300) }
     end
