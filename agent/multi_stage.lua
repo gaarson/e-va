@@ -10,6 +10,17 @@ function M.deep_copy_table(t)
     end
     return copy
 end
+-- [MSV6:prune-direction] remove the OLDEST non-anchor message; never eat the current task
+function M._prune_oldest(history)
+    local idx = 1
+    local first = history[1]
+    if first and first.role == "user" and type(first.content) == "string" and first.content:match("^TASK:") then
+        idx = 2
+    end
+    if idx > #history then return false end
+    table.remove(history, idx)
+    return true
+end
 -- Recovery Strategy Pattern: each strategy returns (content, messages_mutated, err)
 -- or (nil, messages, err) if it doesn't apply or fails.
 local function strategy_context_overflow(state)
@@ -19,7 +30,7 @@ local function strategy_context_overflow(state)
     local max_remove = 5
     local removed = 0
     while removed < max_remove and #history > 3 do
-        table.remove(history)
+        M._prune_oldest(history)
         removed = removed + 1
     end
     state.pruned_count = state.pruned_count + removed
@@ -94,7 +105,7 @@ local function strategy_final_context_reduction(state)
     local max_remove = 5
     local removed = 0
     while removed < max_remove and #history > 3 do
-        table.remove(history)
+        M._prune_oldest(history)
         removed = removed + 1
     end
     state.pruned_count = state.pruned_count + removed
@@ -322,6 +333,12 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
           step = multi_exec:start_task_with_intent(last_user_msg, ctx.file_tree or "",
             intent_params.tool_name, intent_params.payload_hint, intent_params.success_criteria, intent_params.file_path)
         else
+          -- [MSV6:ro-target] first_line target must survive into the episode payload
+          if profile.target == "first_line" and intent_params.file_path and intent_params.file_path ~= "" then
+            if ro_payload:sub(1, #intent_params.file_path) ~= intent_params.file_path then
+              ro_payload = intent_params.file_path .. "\n" .. ro_payload
+            end
+          end
           step = multi_exec:start_readonly(last_user_msg, intent_params.tool_name, ro_payload, profile)
           episode_active = true
         end

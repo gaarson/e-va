@@ -156,6 +156,10 @@ function M.get()
         cooldown_turns = 5,      -- Number of turns to wait before retrying the failed tool
         warning_message = true,  -- Whether to inject a warning message to the agent
     }
+    -- [MSV6:episode-groups] non-MCP episode toolsets (entry tool opts in via manifest.ms.episode_group)
+    cfg.EPISODE_GROUPS = {
+        research = { tools = { "search", "read_file", "read_chunk", "outline" } },
+    }
     cfg.TASKS = {}
 
     cfg.CREATE_BACKUPS = false

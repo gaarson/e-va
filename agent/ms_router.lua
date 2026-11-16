@@ -232,15 +232,27 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
         local mixed = (pol.max_steps or 1) > 1
         if not (profile.read_only or mixed) then return nil end
         local t = tool_registry.tools[tool_name]
-        if not (t and t.mcp_parent) then return nil end
-        local list = {}
-        for name, def in pairs(tool_registry.tools) do
-          local dms = def.manifest and def.manifest.ms
-          if def.mcp_parent == t.mcp_parent and dms and (dms.read_only or mixed)
-             and tool_registry.is_tool_allowed(agent_cfg, name) then
-            list[#list + 1] = name
+        local list, seen = {}, {}
+        local function add(name)
+          if seen[name] then return end
+          if tool_registry.tools[name] and tool_registry.is_tool_allowed(agent_cfg, name) then
+            seen[name] = true; list[#list + 1] = name
           end
         end
+        -- [MSV6:episode-groups] explicit group (manifest.ms.episode_group -> config.EPISODE_GROUPS)
+        local ms_def = t and t.manifest and t.manifest.ms
+        local group_name = ms_def and ms_def.episode_group
+        local group = group_name and ((config.EPISODE_GROUPS or {})[group_name])
+        if type(group) == "table" then
+          for _, n in ipairs(group.tools or group) do add(n) end
+        elseif t and t.mcp_parent then
+          for name, def in pairs(tool_registry.tools) do
+            local dms = def.manifest and def.manifest.ms
+            if def.mcp_parent == t.mcp_parent and dms and (dms.read_only or mixed) then add(name) end
+          end
+        end
+        if #list == 0 then return nil end
+        add(tool_name)
         table.sort(list)
         return list
       end)(),
