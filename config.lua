@@ -30,7 +30,7 @@ local function resolve_env(key, default)
                     if line ~= "" and not line:match("^#") then
                         local k, v = line:match("^([A-Za-z_][A-Za-z0-9_]*)=(.*)")
                         if k and v then
-                            v = v:gsub('^"', ''):gsub('"$', ''):gsub("^'", ''):gsub("'", "$")
+                            v = v:gsub('^"', ''):gsub('"$', ''):gsub("^'", ''):gsub("'$", "")
                             _env_cache[k] = v
                         end
                     end

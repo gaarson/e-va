@@ -161,6 +161,7 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                     io.write("\n")
                 end
             elseif stage.mode == "parallel" then
+                -- [MSV4:parallel-fix] coroutines are synchronous here; correct done-accounting, no double decrement
                 local threads = {}
                 for _, a_name in ipairs(stage.agents or {}) do
                     local agent_name = tostring(a_name)
@@ -168,19 +169,33 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                     local co = coroutine.create(function()
                         return run_agent_turn_fn(agent_name, config.AGENTS[agent_name], turn, ctx, config, save_state)
                     end)
-                    table.insert(threads, { name = agent_name, co = co })
+                    table.insert(threads, { name = agent_name, co = co, done = false })
                 end
-
-                local active_threads = #threads
-                while active_threads > 0 do
+                local remaining = #threads
+                while remaining > 0 do
                     for _, th in ipairs(threads) do
-                        if coroutine.status(th.co) ~= "dead" then
-                            local ok, sig = coroutine.resume(th.co)
-                            if sig == "PIPELINE_NEXT_STAGE" then
-                                stage_complete = true; active_threads = 0; break
+                        if not th.done then
+                            if coroutine.status(th.co) == "dead" then
+                                th.done = true
+                                remaining = remaining - 1
+                            else
+                                local ok, sig = coroutine.resume(th.co)
+                                if not ok then
+                                    logger.error(string.format("[PARALLEL] Agent '%s' crashed: %s", th.name, tostring(sig)))
+                                    th.done = true
+                                    remaining = remaining - 1
+                                elseif sig == "PIPELINE_NEXT_STAGE" then
+                                    stage_complete = true
+                                    remaining = 0
+                                    break
+                                elseif sig == "ERROR" then
+                                    logger.error(string.format("[PARALLEL] Agent '%s' returned ERROR.", th.name))
+                                end
+                                if coroutine.status(th.co) == "dead" and not th.done then
+                                    th.done = true
+                                    remaining = remaining - 1
+                                end
                             end
-                        else
-                            active_threads = active_threads - 1
                         end
                     end
                 end

@@ -90,6 +90,13 @@ if parsed.is_debug then
 end
 -- 6. Handle Pipe Mode (Must be before session restoration)
 if parsed.is_pipe then
+    -- [MSV4:pipe-sequential] interactive stages would consume stdin; force sequential in pipe mode
+    for _, s in ipairs(config.PIPELINE or {}) do
+        if s.mode == "interactive" then
+            logger.warn("[PIPE] Converting interactive stage '" .. tostring(s.stage) .. "' to sequential (pipe mode).")
+            s.mode = "sequential"
+        end
+    end
     status_server.update_status({agent_name="PIPE", current_turn=0, current_stage="pipe_mode", stage_index=0, total_stages=0, state="running"})
     task_module.run_pipe_mode(ctx, config, utils, logger, pipeline_module.execute_pipeline, turn_module.run_agent_turn, STATE_FILE)
     status_server.update_status({state="idle"})

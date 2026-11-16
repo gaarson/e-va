@@ -396,6 +396,24 @@ Per-server post-action observation for mutating MCP episodes:
 MCP_OBSERVE = { browser = { tool = "screenshot", args = "{}" } }
 ```
 The observe tool runs after each mutating MCP action; its text/images are appended to the worker tail. Define in `.e-va-conf/config.lua`.
+### 5.10 MCP_POLICY (optional, MSV4)
+Per-tool episode policy overrides for servers without annotations:
+```lua
+MCP_POLICY = {
+  browser = {
+    navigate = { read_only = true, max_steps = 4 },
+    click    = { hitl_on_mutate = true, retry_on_fail = false },
+  },
+}
+```
+Fields: `read_only`, `dedup`, `max_steps`, `hitl_on_mutate`, `retry_on_fail`.
+Overrides are applied inside `mcp.build_manifest` (single source of truth).
+### 5.11 Multi-stage wildcards (MSV4)
+`multi_stage_tools` supports exact names, prefix patterns (`mcp_browser_*`) and `*`.
+The same matcher (`tool_registry.is_ms_tool`) drives routing, the `[MS]` manifest tag and lazy docs.
+### 5.12 Message kinds (MSV4)
+History messages may carry `kind="tool"|"engine"`. Task-context selection filters by kind first,
+prefix heuristics remain as fallback for legacy snapshots. Kinds survive state snapshots.
 ---
 ## 6. CUSTOM AGENTS
 ### 6.1 Overview
@@ -589,6 +607,9 @@ Add `"my_tool"` to an agent's `allowed_tools` to make it available.
 3. Multi-stage iteration/token budgets (PARTIAL/UNFINISHED results)
 4. Read-only episode step caps
 5. Global MAX_TURNS cap
+6. DENIED outcomes are never recorded as executed (MSV4)
+7. Invalid-command streak persists across turns (MSV4)
+8. Message kinds (`tool`/`engine`) filter task-context selection (MSV4)
 ---
 ## 8. QUICK REFERENCE
 ### 8.1 Running the Agent
