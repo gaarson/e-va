@@ -271,7 +271,10 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     local manifest0 = tool_registry.get_manifest(tool_name0)
     local ms0 = manifest0 and manifest0.ms or {}
     local step
-    local readonly_mode = (profile.read_only or ms0.read_only) and skip_intent and intent_params
+    -- [MSV4:mixed-episode] multi-step episodes also for mutating tools with policy.max_steps>1
+    local ep_pol = profile.policy or ms0.policy or {}
+    local readonly_mode = ((profile.read_only or ms0.read_only) or (ep_pol.max_steps or 1) > 1)
+        and skip_intent and intent_params
         and intent_params.initial_payload and multi_exec.start_readonly
     if readonly_mode then
         -- [MSV3:ro-bare] empty args on an MCP child would hit lazy-docs; use {} instead
@@ -360,9 +363,12 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
                 end
               end
             end
-            -- [MSV2:hitl] human gate for mutating MCP actions
-            local pol = profile.policy or ms0.policy or {}
-            if pol.hitl_on_mutate and not (profile.read_only or ms0.read_only) then
+            -- [MSV4:per-step-policy] resolve CURRENT tool manifest (tool may switch mid-episode)
+            local cur_mf = tool_registry.get_manifest(step.tool)
+            local cur_ms = (cur_mf and cur_mf.ms) or {}
+            local cur_pol = cur_ms.policy or profile.policy or ms0.policy or {}
+            local cur_ro = cur_ms.read_only or false
+            if cur_pol.hitl_on_mutate and not cur_ro then
                 local ui_sec = require("ui.security_prompt")
                 local allowed, reason = ui_sec.confirm(agent_name .. " wants to execute " .. step.tool, "n")
                 if not allowed then
@@ -413,7 +419,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
               end
             end
             -- [MSV2:observe] tool-specific live observation appended to tail
-            local observe_fn = profile.observe or ms0.observe
+            local observe_fn = cur_ms.observe or profile.observe or ms0.observe -- [MSV4:per-step-policy]
             local observation = nil
             local observation_multipart_sent = false -- [MSV3:mcp-visual]
             if type(observe_fn) == "function" then
