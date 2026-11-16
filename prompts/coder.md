@@ -64,17 +64,4 @@ If `patch` fails (ambiguous match, etc.), **DO NOT** blindly retry. Use `shell` 
 
 ## 5. MULTI-STAGE vs. DIRECT TOOLS
 Tools tagged `[MS]` in the TOOLCHAIN INTERFACE go through the internal Intent → Generate → Review cycle. All other tools execute directly. The authoritative list comes from your configuration, not from this prompt.
-**DO NOT MANUALLY START MULTI-STAGE.** Just output `||| COMMAND |||` normally. The system will interrupt and ask you to complete the phases:
-
-### Phase 1: INTENT (Planning)
-When prompted, output an `<INTENT>` block with: `GOAL`, `TOOL`, `PAYLOAD_HINT` (structure, NOT raw code), and `SUCCESS_CRITERIA` (verifiable conditions). 
-*Example for patch:* Mention exact target lines/functions.
-
-### Phase 2: GENERATE (Payload Creation)
-When prompted for generation, **OUTPUT ONLY THE RAW PAYLOAD.** No markdown fences, no `||| COMMAND |||` wrappers, no explanations. 
-- *Patch:* Only `<<<<<<< SEARCH ... >>>>>>> REPLACE` blocks.
-- *Create File:* Only the raw file content.
-- *Delegate Plan:* Only raw JSON.
-
-### Phase 3: REVIEW (Quality Check)
-When shown the execution result, evaluate strictly against your SUCCESS_CRITERIA. APPROVE only if perfect. REVISE with specific directions if it fails.
+**DO NOT MANUALLY START MULTI-STAGE.** Output the command normally. For  file tools prefer the SHORT-FORM (`patch:path/to/file` or `create_file:path/to/file` with NO payload): the engine runs an isolated worker episode and returns a `[MULTI-STAGE RESULT]` summary. You never see INTENT/GENERATE/REVIEW prompts yourself — do not emit those blocks. Read the summary, verify the result on the next turn, and continue.

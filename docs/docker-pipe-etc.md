@@ -284,13 +284,15 @@ After merge, environment variables (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`) 
 ### 5.2 LIMITS
 | Parameter | Value | Description |
 |-----------|-------|-------------|
-| `MAX_CONTEXT` | 160000 | Maximum context window tokens |
+| `MAX_CONTEXT` | 90000 | Maximum context window tokens |
 | `RESERVED_OUTPUT` | 5000 | Tokens reserved for model output |
 | `SYSTEM_PROMPT_ESTIMATE` | 6000 | Estimated system prompt size |
 | `MEMORY_RATIO` | 0.8 | Fraction of MAX_CONTEXT available for conversation |
 | `CHARS_PER_TOKEN` | 3.5 | Approximation for byte→token conversion |
 | `MCP_MAX_OUTPUT_TOKENS` | 16000 | Max tokens from MCP tool responses |
 | `SHELL_TIMEOUT` | 60 | Shell command timeout (seconds) |
+| `MCP_READ_TIMEOUT` | 30 | MCP IPC read timeout (seconds) |
+| `MS_EPISODE_MAX_SECONDS` | 300 | Wall-clock cap per ro/mixed episode |
 ### 5.3 CONTEXT_FLOW
 #### storage
 | Parameter | Value | Description |
