@@ -39,6 +39,7 @@ local function extract_file_paths_from_chat_buffer(chat_buffer)
     return paths
 end
 function M.build_context(ctx, agent_name, agent_cfg, available_tokens)
+    ctx._current_agent = agent_name -- [MSV5:reasoning-echo]
     local system_prompt = M.get_system_prompt(ctx, agent_cfg)
     local messages = { { role = "system", content = system_prompt } }
     local chat_buffer = {}
@@ -50,19 +51,38 @@ function M.build_context(ctx, agent_name, agent_cfg, available_tokens)
     local tools_manifest = require("tool_registry").generate_tool_manifest(agent_cfg.allowed_tools, agent_cfg)
     local manifest_cost = estimate(tools_manifest)
     local chat_budget = math.max(0, available_tokens - overhead_estimate - manifest_cost - math.floor(available_tokens * 0.15)) -- 15% reserve for recency
-    -- 2. Load history from the end
+    -- [MSV5:sticky-window] keep the prefix HEAD stable: move the window start in quanta,
+    -- not one message per turn. Trades up to Q-1 messages of context for cache hits.
+    local Q = (ctx.flow_config.context_injection or {}).window_quantum or 8
+    if type(Q) ~= "number" or Q < 1 then Q = 1 end
+    local required_start = #history + 1
+    local acc = 0
     for i = #history, 1, -1 do
+        local cost = estimate(history[i].content)
+        if acc + cost < chat_budget then acc = acc + cost; required_start = i else break end
+    end
+    local start_idx = 1
+    if required_start > 1 then
+        start_idx = math.ceil(required_start / Q) * Q
+        if start_idx > #history + 1 then start_idx = #history + 1 end
+    end
+    for i = start_idx, #history do
         local msg = history[i]
-        local cost = estimate(msg.content)
-        if current_cost + cost < chat_budget then
-            table.insert(chat_buffer, 1, { role = msg.role, content = msg.content })
-            current_cost = current_cost + cost
-        else break end
+        table.insert(chat_buffer, { role = msg.role, content = msg.content })
+        current_cost = current_cost + estimate(msg.content)
     end
     -- 3. Collect file paths already present in chat_buffer for deduplication
     local already_present_paths = extract_file_paths_from_chat_buffer(chat_buffer)
     -- 4. Estimate size of mandatory blocks (recency now knows about duplicates)
     local recency = M.get_recency_block(ctx, already_present_paths)
+    -- [MSV5:recency-cap] enforce the configured recency budget (was dead config)
+    do
+        local max_rec = (ctx.flow_config.context_injection or {}).max_recency_tokens or 4000
+        local cap_chars = math.floor(max_rec * (ctx.flow_config.token_estimation.chars_per_token or 3.5))
+        if cap_chars > 0 and #recency > cap_chars then
+            recency = utils.utf8_safe_truncate(recency, cap_chars) .. "\n...[RECENCY TRUNCATED: budget reached; use read_file/read_chunk for full content]"
+        end
+    end
     local recency_cost = estimate(recency)
     -- 5. Inject recency
     _stable_append(chat_buffer, recency, "")
@@ -79,7 +99,7 @@ function M.build_context(ctx, agent_name, agent_cfg, available_tokens)
         table.insert(messages, { role = role, content = msg.content })
     end
     -- Image injection (OpenAI Format) with deduplication
-    local messages, total_image_tokens = images.inject_images_into_messages(ctx, messages)
+    local messages, total_image_tokens, img_hashes = images.inject_images_into_messages(ctx, messages) -- [MSV5:image-ack]
     -- Fix for API: if last is assistant, add continuation
     if #messages > 1 and messages[#messages].role == "assistant" then
         table.insert(messages, { role = "user", content = ctx.flow_config.command_flow.continuation_prompt })
@@ -89,7 +109,8 @@ function M.build_context(ctx, agent_name, agent_cfg, available_tokens)
         messages = messages,
         total_tokens = total_tokens,
         system_prompt = system_prompt,
-        chat_buffer = chat_buffer
+        chat_buffer = chat_buffer,
+        pending_image_hashes = img_hashes -- [MSV5:image-ack]
     }
 end
 -- ============================================================================
@@ -113,6 +134,31 @@ function M.get_recency_block(ctx, already_present_paths)
     local img_summary = images.get_image_summary(ctx)
     if img_summary ~= '' then
         table.insert(parts, '[VISUAL CONTEXT]\n' .. img_summary)
+    end
+    -- [MSV5:reasoning-echo] the agent's OWN previous reasoning: continue, don't re-derive
+    local rcfg = (ctx.flow_config.context_injection or {}).reasoning_echo or {}
+    if rcfg.enabled ~= false and ctx.thoughts and #ctx.thoughts > 0 then
+        local max_n = rcfg.max_thoughts or 1
+        local max_c = rcfg.max_chars or 1500
+        local max_age = rcfg.max_turn_age or 3
+        local picked = {}
+        for i = #ctx.thoughts, 1, -1 do
+            local th = ctx.thoughts[i]
+            local fresh = (not th.turn) or (not ctx.current_turn) or (ctx.current_turn - th.turn <= max_age)
+            local mine = (not th.agent) or (th.agent == ctx._current_agent)
+            if th.content and fresh and mine then
+                local c = th.content
+                if #c > max_c then c = utils.utf8_safe_truncate(c, max_c) .. "...[truncated]" end
+                table.insert(picked, 1, string.format("(turn %s) %s", tostring(th.turn or "?"), c))
+                if #picked >= max_n then break end
+            end
+        end
+        if #picked > 0 then
+            table.insert(parts, "<your_previous_reasoning>\n"
+                .. "This is YOUR OWN analysis from the previous turn. It is already done: do NOT repeat it, "
+                .. "do NOT re-derive it from scratch. Continue from these conclusions and act on the next step.\n"
+                .. table.concat(picked, "\n") .. "\n</your_previous_reasoning>")
+        end
     end
     -- Build set of execution_plan target files for full-content display
     local plan_target_files = {}

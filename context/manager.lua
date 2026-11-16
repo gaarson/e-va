@@ -402,11 +402,11 @@ end
 -- THOUGHTS
 -- ============================================================================
 
-function M.add_thought(ctx, turn, thought_text)
+function M.add_thought(ctx, turn, thought_text, agent_name) -- [MSV5:reasoning-echo]
     ctx.thoughts = ctx.thoughts or {}
     -- Clean: strip markdown formatting for storage
     local clean = thought_text:gsub("```[^\n]*\n", ""):gsub("```", "")
-    table.insert(ctx.thoughts, { turn = turn, content = clean })
+    table.insert(ctx.thoughts, { turn = turn, content = clean, agent = agent_name }) -- [MSV5:reasoning-echo]
     -- Keep last 50 thoughts
     while #ctx.thoughts > 50 do
         table.remove(ctx.thoughts, 1)

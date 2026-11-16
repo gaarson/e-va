@@ -200,6 +200,10 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
         })
         return "ERROR"
     end
+    -- [MSV5:image-ack] mark images as sent ONLY after a real response arrived
+    if context_data.pending_image_hashes and ctx.last_sent_image_hashes then
+        for _, h in ipairs(context_data.pending_image_hashes) do ctx.last_sent_image_hashes[h] = true end
+    end
     -- Token usage tracking
     if response_data.usage and response_data.usage.total_tokens then
         status_server.update_status({tokens_used = response_data.usage.total_tokens})
@@ -212,7 +216,7 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
     end
     -- Store reasoning separately for tool access (multi-stage generate, etc.)
     if response_data.full_reason and response_data.full_reason ~= "" then
-        ctx:add_thought(turn, response_data.full_reason)
+        ctx:add_thought(turn, response_data.full_reason, agent_name) -- [MSV5:reasoning-echo]
     end
 
     -- HANDLE TIMED-OUT RESPONSES

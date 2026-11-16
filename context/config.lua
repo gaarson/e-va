@@ -14,6 +14,8 @@ M.DEFAULT_CONFIG = {
         search_digest_enabled = true,
         max_recency_tokens = 4000,
         max_search_digest_tokens = 2000,
+        -- [MSV5:reasoning-echo] show the agent its own last reasoning (appended at prompt END => KV-safe)
+        reasoning_echo = { enabled = true, max_thoughts = 1, max_chars = 1500, max_turn_age = 3 },
     },
     command_flow = {
         max_retries = 3,

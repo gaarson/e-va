@@ -122,8 +122,8 @@ end
 function M:replace_last_assistant_message(agent_name, new_content)
     return manager.replace_last_assistant_message(self, agent_name, new_content)
 end
-function M:add_thought(turn, thought_text)
-    return manager.add_thought(self, turn, thought_text)
+function M:add_thought(turn, thought_text, agent_name) -- [MSV5:reasoning-echo]
+    return manager.add_thought(self, turn, thought_text, agent_name)
 end
 function M:get_thoughts_digest()
     return manager.get_thoughts_digest(self)
