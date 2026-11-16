@@ -176,6 +176,18 @@ function M:build_generate_system_context()
     local max_context_chars = self.max_context_chars
     local collected = {}
     local total_len = 0
+    -- [MSV4:diff-revision] on revisions send a diff instead of the full file when shorter
+    local function maybe_diff(path, fc)
+        self._ctx_snapshot = self._ctx_snapshot or {}
+        local prev = self._ctx_snapshot[path]
+        local out = fc
+        if self.iteration > 1 and prev and prev ~= fc then
+            local okd, d = pcall(utils.compute_diff, prev, fc, path, path)
+            if okd and type(d) == "string" and #d < #fc then out = d end
+        end
+        self._ctx_snapshot[path] = fc
+        return out
+    end
     if self.ctx and self.ctx.knowledge_base then
         local kb = self.ctx.knowledge_base
         local intent_text = self.intent_raw or ''
@@ -204,6 +216,7 @@ function M:build_generate_system_context()
                     if #fc > remaining - 50 then
                         fc = fc:sub(1, math.max(remaining - 50, 0)) .. '\n...[truncated]'
                     end
+                    fc = maybe_diff(path, fc) -- [MSV4:diff-revision]
                     local block = string.format('<file path="%s"%s>\n%s\n</file>', path, file_status_attr, fc)
                     collected[#collected + 1] = block
                     total_len = total_len + #block
@@ -231,6 +244,7 @@ function M:build_generate_system_context()
                     if #fc > remaining - 50 then
                         fc = fc:sub(1, math.max(remaining - 50, 0)) .. '\n...[truncated]'
                     end
+                    fc = maybe_diff(norm_file_path, fc) -- [MSV4:diff-revision]
                     local block = string.format('<file path="%s"%s>\n%s\n</file>', norm_file_path, file_status_attr, fc)
                     collected[#collected + 1] = block
                 end
@@ -694,6 +708,7 @@ function M:reset()
     self._visual_images = 0 -- [MSV3:mcp-visual]
     self.episode_policy = nil -- [MSV3:retry-policy]
     self._tools_used = nil -- [MSV3:multi-tool]
+    self._ctx_snapshot = {} -- [MSV4:diff-revision]
     self.episode_tools = nil -- [MSV3:multi-tool]
 end
 -- Fix #5: State persistence
@@ -846,7 +861,7 @@ function M:get_crystallized()
     local parts = {
         string.format("ok=%s tool=%s target=%s steps=%d failed_attempts=%d",
             tostring(self.state == states.STATES.APPROVED), self.intent and self.intent.TOOL or "?",
-            (self.file_path ~= "" and self.file_path) or "-", self.iteration or 0, fails),
+            (self.file_path ~= "" and self.file_path) or "-", (self.readonly_steps or self.iteration or 0), fails), -- [MSV4:mixed-episode]
     }
     if #self.observations > 0 then
         local obs = self.observations[#self.observations]
