@@ -517,7 +517,7 @@ describe("patch tool handler (tools/patch.lua) — Integration", function()
     end)
     it("should load file from disk if not in knowledge_base", function()
         local utils = require("utils")
-        local tmpfile = os.tmpname()
+        local tmpfile = "test_patch_jail_tmp.lua"
         local f = io.open(tmpfile, "w")
         f:write("local x = 1\nlocal y = 2")
         f:close()

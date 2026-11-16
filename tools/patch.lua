@@ -120,20 +120,27 @@ local function register(registry)
 
         local path = utils.trim(path_line)
 
-        -- Handle absolute vs relative paths
-        local rel_path
-        local full_path
-
-        if path:match("^/") then
-            -- Absolute path: use as-is for full_path, derive rel_path for KB key
-            full_path = path
-            rel_path = path
-        else
-            -- Relative path: normalize relative to PROJECT_ROOT
-            rel_path = utils.normalize_path(ctx.config.PROJECT_ROOT, path)
-            full_path = ctx.config.PROJECT_ROOT .. "/" .. rel_path
+        -- [MSV6:path-jail] confine writes to PROJECT_ROOT; ALLOW_ABSOLUTE_PATHS whitelist escapes
+        local rel_path, full_path
+        do
+            local root = ctx.config.PROJECT_ROOT or "."
+            local allowed_abs = false
+            for _, p in ipairs(ctx.config.ALLOW_ABSOLUTE_PATHS or {}) do
+                if path == p or path:sub(1, #p + 1) == p .. "/" then allowed_abs = true break end
+            end
+            if allowed_abs then
+                rel_path, full_path = path, path
+            else
+                if path:match("^/") then
+                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                end
+                rel_path = utils.normalize_path(root, path)
+                if rel_path:match("^%.%.") or rel_path:find("/%.%.") then
+                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                end
+                full_path = root .. "/" .. rel_path
+            end
         end
-
         if not ctx.knowledge_base[rel_path] then
             local content = utils.read_file_range(full_path)
             if content then ctx:add_file(rel_path, content)

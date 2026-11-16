@@ -6,6 +6,18 @@ local M = {}
 local function sanitize_payload(raw)
     if not raw then return "" end
     local s = utils.trim(raw)
+    -- [MSV6:thinking-strip] worker tail echoes <thinking>; models may imitate it in payloads
+    for _, tag in ipairs({ "thinking", "think" }) do
+        local open_t, close_t = "<" .. tag .. ">", "</" .. tag .. ">"
+        while true do
+            local s0 = s:find(open_t, 1, true)
+            if not s0 then break end
+            local e0 = s:find(close_t, s0 + #open_t, true)
+            if not e0 then break end
+            s = s:sub(1, s0 - 1) .. s:sub(e0 + #close_t)
+        end
+    end
+    s = utils.trim(s)
     local original_len = #s
     -- Strip markdown fences
     s = s:gsub("^%s*```[%w%-]*\n?", "")
@@ -62,7 +74,8 @@ local function validate_payload(tool_name, payload)
     end
     -- Guard: reject payloads that look like tool invocation strings (e.g. "create_file:path/to/file")
     -- This happens when the LLM outputs command format instead of raw content
-    if #payload < 200 and payload:match("^[%w_]+:%S+$") and not payload:find("\n") then
+    local inv_prefix = payload:match("^([%w_]+):") -- [MSV6:guard-registered]
+    if #payload < 200 and inv_prefix and registry.tools[inv_prefix] and payload:match("^[%w_]+:%S+$") and not payload:find("\n") then
         return false, "Payload looks like a tool invocation string ('" .. payload:sub(1, 80) .. "'), not actual content. Generate stage must output RAW file content only."
     end
     return true, nil
@@ -148,7 +161,7 @@ local function estimate_complexity(tool_name, payload_hint, file_path)
     local is_simple_ext = false
     if file_path then
         for _, ext in ipairs(simple_extensions) do
-            if file_path:match(ext .. "$") then
+            if file_path:sub(-#ext) == ext then -- [MSV6:ext-literal]
                 is_simple_ext = true
                 break
             end

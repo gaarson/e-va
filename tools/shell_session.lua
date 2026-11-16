@@ -156,7 +156,7 @@ function M._poll_output(session_id, wait_seconds)
     local chunks = {}
     local deadline = os.time() + wait_seconds
     while os.time() <= deadline do
-        local line = ipc.mcp_read(sess.proc)
+        local line = ipc.mcp_read(sess.proc, 1)
         if line then
             table.insert(chunks, line)
             -- Got data, continue reading briefly for more
@@ -166,7 +166,7 @@ function M._poll_output(session_id, wait_seconds)
             if #chunks > 0 then
                 -- We got some data, do one more quick check
                 os.execute("sleep 0.2")
-                line = ipc.mcp_read(sess.proc)
+                line = ipc.mcp_read(sess.proc, 1)
                 if line then
                     table.insert(chunks, line)
                 else
@@ -183,18 +183,12 @@ function M._poll_output(session_id, wait_seconds)
         end
     end
     local output = table.concat(chunks)
-    -- Check if process has exited (pipe closed = nil on read with no data)
-    -- Heuristic: if we got no output and waited full duration, process might be done
-    -- More reliable: try one final read
+    -- [MSV6:session-alive] only EOF means death; a read timeout is NOT process exit
     if #chunks == 0 then
-        local final_line = ipc.mcp_read(sess.proc)
-        if not final_line then
-            -- Could be exited or just no output yet
-            -- We'll mark as potentially exited if we've been waiting a while
-            if os.time() - sess.created_at > 5 then
-                sess.alive = false
-                sess.exit_code = sess.exit_code or 0
-            end
+        local final_line, ferr = ipc.mcp_read(sess.proc, 1)
+        if not final_line and ferr and tostring(ferr):find("EOF") then
+            sess.alive = false
+            sess.exit_code = sess.exit_code or 0
         end
     end
     return output

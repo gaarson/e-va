@@ -75,14 +75,26 @@ local function register(registry)
             return { output = "\n[ERROR]: Invalid create_file syntax. File content is empty." }
         end
         local path = utils.trim(path_line)
-        local rel_path
-        local full_path
-        if path:match("^/") then
-            full_path = path
-            rel_path = path
-        else
-            rel_path = utils.normalize_path(ctx.config.PROJECT_ROOT, path)
-            full_path = ctx.config.PROJECT_ROOT .. "/" .. rel_path
+        -- [MSV6:path-jail] confine writes to PROJECT_ROOT; ALLOW_ABSOLUTE_PATHS whitelist escapes
+        local rel_path, full_path
+        do
+            local root = ctx.config.PROJECT_ROOT or "."
+            local allowed_abs = false
+            for _, p in ipairs(ctx.config.ALLOW_ABSOLUTE_PATHS or {}) do
+                if path == p or path:sub(1, #p + 1) == p .. "/" then allowed_abs = true break end
+            end
+            if allowed_abs then
+                rel_path, full_path = path, path
+            else
+                if path:match("^/") then
+                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                end
+                rel_path = utils.normalize_path(root, path)
+                if rel_path:match("^%.%.") or rel_path:find("/%.%.") then
+                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                end
+                full_path = root .. "/" .. rel_path
+            end
         end
         -- Create parent directories if needed
         local dir = full_path:match("(.+)/[^/]+$")
