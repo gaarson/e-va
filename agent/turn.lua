@@ -226,31 +226,23 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
         ui.print_warning(string.format("Response truncated: hit max_tokens limit (%d chars). Increase max_tokens in agent config for longer responses.", #(content or "")))
     end
     -- SELECTIVE MULTI-STAGE ROUTING (Two-phase tool invocation)
-    do
+    -- [MSV4:reroute-recovered] reusable router; also called after empty-response recovery
+    local function try_ms_route(c, prefix_msgs)
         local ms_router = require("agent.ms_router")
-        local routed = ms_router.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
-        if routed then
-            if routed.action == "duplicate" then
-                save_state()
-                return "AUTO_LOOP"
-            elseif routed.action == "circuit_breaker" then
-                save_state()
-                return "AUTO_LOOP"
-            elseif routed.action == "run" then
-                return multi_stage.run_multi_stage_loop(
-                    routed.multi_exec,
-                    agent_name,
-                    agent_cfg,
-                    routed.task_desc,
-                    routed.label,
-                    true,
-                    routed.intent_params,
-                    ctx, config, deps,
-                    messages -- [MSV2:prefix-reuse] byte-identical to the request just processed
-                )
-            end
+        local routed = ms_router.route(c, agent_name, agent_cfg, ctx, config, deps, turn)
+        if not routed then return nil end
+        if routed.action == "duplicate" or routed.action == "circuit_breaker" then
+            save_state()
+            return "AUTO_LOOP"
+        elseif routed.action == "run" then
+            return multi_stage.run_multi_stage_loop(
+                routed.multi_exec, agent_name, agent_cfg, routed.task_desc, routed.label,
+                true, routed.intent_params, ctx, config, deps, prefix_msgs)
         end
+        return nil
     end
+    local ms_sig = try_ms_route(content, messages)
+    if ms_sig then return ms_sig end
     -- HANDLE EMPTY RESPONSE: Strategy-pattern recovery
     if content == "" or utils.trim(content) == "" then
         logger.warn("[EMPTY RESPONSE] LLM returned empty content. Classifying failure and attempting targeted recovery...")
@@ -291,6 +283,9 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
         content = recovered_content
         messages = recovered_messages
         err = recovered_err
+        -- [MSV4:reroute-recovered] recovered content must also pass through MS
+        local ms_sig2 = try_ms_route(content, messages)
+        if ms_sig2 then return ms_sig2 end
     end
 
     -- 2. Process turn response
