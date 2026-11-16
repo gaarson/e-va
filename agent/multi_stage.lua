@@ -394,18 +394,11 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             if type(exec_result) == "table" and exec_result.signal then
               last_signal = exec_result.signal
             end
-            -- [MSV3:dedup-ok] classify the LAST execution for dedup/CB decisions
+            -- [MSV5:classify-verdict] use single-source classify_result (pcall no longer swallows verdict)
             do
-              local m_ok = true
-              local sig = type(exec_result) == "table" and tostring(exec_result.signal or "") or ""
-              if sig == "FAILURE" or sig == "ERROR" then m_ok = false end
               local _reg2 = require("tool_registry")
-              local mf = _reg2.get_manifest and _reg2.get_manifest(step.tool)
-              if m_ok and mf and mf.classify then
-                local inp = type(exec_result) == "table" and exec_result or { output = tostring(exec_result) }
-                local cok = pcall(mf.classify, inp)
-                m_ok = cok and true or false
-              end
+              local m_ok, cerr = _reg2.classify_result(step.tool, exec_result)
+              if not m_ok then deps.logger.info(string.format("[%s] classify: %s", label, tostring(cerr))) end
               last_exec_ok = m_ok
             end
             -- [MSV4:denied-detect] denial is NOT success: no dedup, no CB reset, honest summary

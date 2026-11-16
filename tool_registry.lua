@@ -49,6 +49,20 @@ function M.get_manifest(tool_name)
     if not tool then return nil end
     return tool.manifest
 end
+-- [MSV5:classify-single-source] false => failure; nil/true => success; throw => failure.
+-- Signal FAILURE/ERROR always wins. Single source for runner + executor.
+function M.classify_result(tool_name, result)
+    local tool = M.tools[tool_name]
+    local mf = tool and tool.manifest
+    local inp = type(result) == "table" and result or { output = tostring(result or "") }
+    local sig = tostring(inp.signal or "")
+    if sig == "FAILURE" or sig == "ERROR" then return false, "signal=" .. sig end
+    if not (mf and type(mf.classify) == "function") then return true, nil end
+    local pok, verdict, err = pcall(mf.classify, inp)
+    if not pok then return false, "classify hook crashed: " .. tostring(verdict) end
+    if verdict == false then return false, err or "classify=false" end
+    return true, nil
+end
 -- [MSV4:ms-wildcard] exact name, trailing '*' prefix, or '*'
 function M.is_ms_tool(agent_cfg, tool_name)
     if not agent_cfg or not agent_cfg.multi_stage_tools then return false end
