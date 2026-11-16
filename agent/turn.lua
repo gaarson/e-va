@@ -235,9 +235,11 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
             save_state()
             return "AUTO_LOOP"
         elseif routed.action == "run" then
-            return multi_stage.run_multi_stage_loop(
+            local sig = multi_stage.run_multi_stage_loop(
                 routed.multi_exec, agent_name, agent_cfg, routed.task_desc, routed.label,
                 true, routed.intent_params, ctx, config, deps, prefix_msgs)
+            save_state() -- [MSV5:ms-save-state] persist the episode summary immediately
+            return sig
         end
         return nil
     end
