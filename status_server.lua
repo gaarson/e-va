@@ -175,7 +175,7 @@ function M.start(port)
     M._start_time = socket.gettime()
     -- Try binding to base_port, then fallback ports up to 8090
     local bound = false
-    for attempt_port = base_port, math.min(base_port + 10, 8090) do
+    for attempt_port = base_port, base_port + 10 do -- [MSV5:port-range]
         local s, err = socket.bind("*", attempt_port)
         if s then
             M._server = s
@@ -186,7 +186,7 @@ function M.start(port)
         end
     end
     if not bound then
-        print(string.format("\27[33m[STATUS_SERVER] WARNING: Could not bind to any port in range %d-%d\27[0m", base_port, math.min(base_port + 10, 8090)))
+        print(string.format("\27[33m[STATUS_SERVER] WARNING: Could not bind to any port in range %d-%d\27[0m", base_port, base_port + 10)) -- [MSV5:port-range]
         return false
     end
     M._running = true

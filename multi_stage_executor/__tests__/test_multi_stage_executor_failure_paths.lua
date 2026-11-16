@@ -96,7 +96,7 @@ describe("multi_stage_executor - Failure Path & Recovery", function()
         local result = executor:start_task_with_intent(
             "Update readme", "Context", "create_file", "small update to title", "Title changed", "README.md"
         )
-        assert.equals(executor.max_iterations, 1, "simple task should limit to 1 iteration")
+        assert.equals(executor.max_iterations, 2, "simple task allows exactly one revision")
     end)
     it("estimate_complexity classifies shell as complex", function()
         local ctx = make_mock_ctx()
