@@ -141,7 +141,12 @@ function M:build_generate_system_context()
         if ok and type(custom) == "string" and custom ~= "" then
             local hint0 = ""
             if tool.manifest.generate_hint then
-                hint0 = type(tool.manifest.generate_hint) == "function" and tool.manifest.generate_hint() or tool.manifest.generate_hint
+                if type(tool.manifest.generate_hint) == "function" then
+                    local hok2, hout2 = pcall(tool.manifest.generate_hint) -- [MSV5:hook-hardening]
+                    hint0 = (hok2 and type(hout2) == "string") and hout2 or ""
+                else
+                    hint0 = tool.manifest.generate_hint
+                end
             end
             return parsers.render(self.prompts.generate_system or prompts.DEFAULT_GENERATE_SYSTEM, {
                 context_block = "\n" .. custom,
@@ -152,7 +157,8 @@ function M:build_generate_system_context()
     local tool_hint = ""
     if tool and tool.manifest then
         if type(tool.manifest.generate_hint) == "function" then
-            tool_hint = tool.manifest.generate_hint()
+            local hok, hout = pcall(tool.manifest.generate_hint) -- [MSV5:hook-hardening]
+            tool_hint = (hok and type(hout) == "string") and hout or ""
         elseif tool.manifest.generate_hint then
             tool_hint = tool.manifest.generate_hint
         end
@@ -297,7 +303,8 @@ function M:build_review_prompt()
     local tool_checks = ""
     if tool and tool.manifest then
         if type(tool.manifest.review_checks) == "function" then
-            tool_checks = tool.manifest.review_checks()
+            local cok2, cout = pcall(tool.manifest.review_checks) -- [MSV5:hook-hardening]
+            tool_checks = (cok2 and type(cout) == "string") and cout or ""
         elseif tool.manifest.review_checks then
             tool_checks = tool.manifest.review_checks
         end
@@ -342,7 +349,7 @@ function M:start_task_with_intent(task, project_context, tool_name, payload_hint
     local complexity = parsers.estimate_complexity(tool_name, payload_hint, file_path)
 
     if complexity == "simple" then
-        self.max_iterations = 1
+        self.max_iterations = 2 -- [MSV5:simple-revision] allow exactly one revision
         logger.info(string.format("[MULTI-STAGE] Complexity heuristic: '%s' classified as SIMPLE. Limiting to 1 iteration (simple task). Review still runs but cannot revise.", tool_name))
     end
 
@@ -597,7 +604,9 @@ function M:feed_execution_result(output)
     local tool_name = self.intent and self.intent.TOOL or ""
     local tool = registry.tools[tool_name]
     if tool and tool.manifest and tool.manifest.enrich_result then
-        enriched_result = tool.manifest.enrich_result(enriched_result, self.ctx, self.payload, self.intent, self.file_path)
+        local eok, eout = pcall(tool.manifest.enrich_result, enriched_result, self.ctx, self.payload, self.intent, self.file_path) -- [MSV5:hook-hardening]
+        if eok and type(eout) == "string" then enriched_result = eout
+        else logger.warn(string.format("[MULTI-STAGE] enrich_result hook failed for '%s': %s", tool_name, tostring(eout))) end
     end
 
     self.last_result = enriched_result
@@ -607,7 +616,7 @@ function M:feed_execution_result(output)
     local has_failure
     local classify_input = (type(output) == "table") and output or { output = output_str, signal = signal_str }
     if tool and tool.manifest and tool.manifest.classify then
-        local ok, _err = tool.manifest.classify(classify_input)
+        local ok = registry.classify_result(tool_name, classify_input) -- [MSV5:hook-hardening]
         has_failure = signal_failure or (not ok)
     else
         has_failure = signal_failure
@@ -707,6 +716,7 @@ function M:reset()
     self._real_usage = false -- [MSV3:budget-v2]
     self._na_retries = 0 -- [MSV3:na-validate]
     self._visual_images = 0 -- [MSV3:mcp-visual]
+    self._visual_queued = 0 -- [MSV5:image-queue-honesty]
     self.episode_policy = nil -- [MSV3:retry-policy]
     self._tools_used = nil -- [MSV3:multi-tool]
     self._ctx_snapshot = {} -- [MSV4:diff-revision]
@@ -763,7 +773,7 @@ function M:feed_readonly_result(result, observation)
     local tool = registry.tools[self.intent.TOOL]
     local ok = true
     if tool and tool.manifest and tool.manifest.classify then
-        ok = tool.manifest.classify(type(result) == "table" and result or { output = output_str, signal = signal_str })
+        ok = registry.classify_result(self.intent.TOOL, type(result) == "table" and result or { output = output_str, signal = signal_str }) -- [MSV5:hook-hardening]
     elseif signal_str == "FAILURE" or signal_str == "ERROR" then
         ok = false
     end
@@ -892,7 +902,9 @@ function M:get_crystallized()
     end
     -- [MSV3:mcp-visual] main lane must know visual artifacts exist
     if (self._visual_images or 0) > 0 then
-      table.insert(parts, string.format("visual_attachments: %d image(s) (also queued for the main lane)", self._visual_images))
+      local q = self._visual_queued -- [MSV5:image-queue-honesty]
+      table.insert(parts, string.format("visual_attachments: %d image(s)%s", self._visual_images,
+        (q and q > 0) and string.format(" (%d queued for the main lane)", q) or " (worker-only; not queued)"))
     end
     table.insert(parts, "final_output:\n" .. last)
     return table.concat(parts, "\n")

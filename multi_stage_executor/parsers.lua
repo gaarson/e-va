@@ -48,7 +48,8 @@ local function validate_payload(tool_name, payload)
     -- Try manifest-based validation first
     local tool = registry.tools[tool_name]
     if tool and tool.manifest and tool.manifest.validate_payload then
-        local ok, err = tool.manifest.validate_payload(payload)
+        local pok, ok, err = pcall(tool.manifest.validate_payload, payload) -- [MSV5:hook-hardening]
+        if not pok then return false, "validate_payload hook crashed: " .. tostring(ok) end
         if not ok then
             -- Enhance error with meta-reasoning detection to guide LLM on retry
             local first_line = payload:match("^[^\r\n]+") or ""
@@ -126,7 +127,9 @@ local function estimate_complexity(tool_name, payload_hint, file_path)
     -- Try manifest-based complexity estimation first
     local tool = registry.tools[tool_name]
     if tool and tool.manifest and tool.manifest.estimate_complexity then
-        return tool.manifest.estimate_complexity(tool_name, payload_hint, file_path)
+        local cok, cres = pcall(tool.manifest.estimate_complexity, tool_name, payload_hint, file_path) -- [MSV5:hook-hardening]
+        if cok and (cres == "simple" or cres == "complex") then return cres end
+        return "complex"
     end
     -- Fallback heuristic logic
     -- (b) delegate_plan and shell are always complex
