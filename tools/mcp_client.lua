@@ -150,12 +150,15 @@ function M.execute_tool(proc, tool_name, json_args_string, ctx)
     return { output = output, signal = nil, images = images_found }
 end
 -- [MSV2:mcp-manifest] derive episode policy from MCP schema + annotations
-function M.build_manifest(tool_schema)
+function M.build_manifest(tool_schema, overrides)
     local schema = tool_schema.inputSchema or {}
     local ann = tool_schema.annotations or {}
     local read_only = ann.readOnlyHint == true
     local destructive = ann.destructiveHint == true
     local idempotent = ann.idempotentHint == true
+    local ov = overrides or {} -- [MSV4:mcp-policy] config overrides for annotation-less servers
+    if ov.read_only ~= nil then read_only = ov.read_only end
+    if ov.hitl_on_mutate ~= nil then destructive = ov.hitl_on_mutate end
     local required = schema.required or {}
     local properties = schema.properties or {}
     return {
@@ -206,12 +209,12 @@ function M.build_manifest(tool_schema)
         intent_guideline = "- `" .. (tool_schema.name or "?") .. "`: " .. (tool_schema.description or ""),
         ms = {
             target = "none",
-            dedup = (read_only or idempotent) and "none" or "exact",
+            dedup = ov.dedup or ((read_only or idempotent) and "none" or "exact"),
             read_only = read_only,
             policy = {
-                max_steps = read_only and 4 or 1,
+                max_steps = ov.max_steps or (read_only and 4 or 1),
                 hitl_on_mutate = destructive,
-                retry_on_fail = true,
+                retry_on_fail = (ov.retry_on_fail ~= false),
             },
             success_criteria = "The MCP tool returns a non-error result that satisfies the stated goal.",
         },

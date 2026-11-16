@@ -94,7 +94,7 @@ local function init(provided_config)
                         end,
                         nil, (function()
                           -- [MSV3:mcp-observe] optional post-action observation per server (config.MCP_OBSERVE)
-                          local child_manifest = mcp.build_manifest(tool)
+                          local child_manifest = mcp.build_manifest(tool, ((config.MCP_POLICY or {})[srv_name] or {})[tool.name]) -- [MSV4:mcp-policy]
                           local obs_cfg = (config.MCP_OBSERVE or {})[srv_name]
                           if obs_cfg and obs_cfg.tool and not (child_manifest.ms and child_manifest.ms.read_only) then
                             local obs_tool, obs_args = obs_cfg.tool, obs_cfg.args or "{}"
