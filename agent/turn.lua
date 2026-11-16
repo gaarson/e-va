@@ -77,7 +77,7 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
         registry = tool_registry
     }
     ctx.current_turn = turn
-    ctx.consecutive_recoveries = 0
+    -- [MSV4:recoveries-persist] counter survives across turns; reset on success in command_flow
     local synced_files = ctx:sync_files()
     if #synced_files > 0 then
         logger.info(string.format("[FS WATCHER] Auto-synced %d changed file(s): %s", #synced_files, table.concat(synced_files, ", ")))
@@ -147,7 +147,7 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
             if had_input then
                 local cmd = command_parser.parse(had_input, config)
                 if cmd.action == 'DISCARD' then
-                    ctx:drop_last_message(agent_name)
+                    -- [MSV4:discard-safe] partial output was never stored in history; do NOT drop user msg
                     logger.info("[INTERRUPT] User discarded partial output. Retrying.")
                     response_data = nil
                 elseif cmd.action == 'MESSAGES' then
@@ -176,6 +176,11 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
     end
 
     utils.flush_stream_buffer(printer)
+    -- [MSV4:interrupt-signal] honor AUTO_LOOP requested by interruption handling
+    if signal then
+        save_state()
+        return signal
+    end
     if not response_data then
         -- FAILSAFE LOGGING: Enhanced diagnostics for network failures
         local diag_msg = string.format("FATAL: Network unreachable after %d attempts. Err=%s, URL=%s, Model=%s",

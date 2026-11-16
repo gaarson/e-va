@@ -89,7 +89,7 @@ end
 local function find_task_context(history)
   for i = #history, 1, -1 do
     local m = history[i]
-    if m.role == "user" and is_real_user_message(m.content) then
+    if m.role == "user" and m.kind ~= "tool" and m.kind ~= "engine" and is_real_user_message(m.content) then -- [MSV4:msg-kind]
       return m.content
     end
   end
@@ -109,11 +109,8 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
   local parsed_cmd = parser:parse_command(content)
   if not parsed_cmd or not parsed_cmd:find(":", 1, true) then return nil end
   local tool_name = utils.trim(parsed_cmd:match("^([^:]+)") or "")
-  local listed = false
-  for _, t in ipairs(agent_cfg.multi_stage_tools) do
-    if t == tool_name then listed = true; break end
-  end
-  if not listed then return nil end
+  -- [MSV4:ms-wildcard] support prefix patterns like "mcp_browser_*"
+  if not tool_registry.is_ms_tool(agent_cfg, tool_name) then return nil end
   -- [MSV2:doc-reveal-guard] "mcp_server:subcommand" is a docs request, not an execution intent
   do
     local t = tool_registry.tools[tool_name]

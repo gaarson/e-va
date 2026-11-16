@@ -161,7 +161,7 @@ end
 -- ============================================================================
 -- [MSV2:append-only] History is append-only between compaction epochs.
 -- New tool outputs are truncated ONCE at insert time; old messages are never rewritten.
-function M.add_message(ctx, agent_name, role, content)
+function M.add_message(ctx, agent_name, role, content, kind) -- [MSV4:msg-kind]
     ctx.history[agent_name] = ctx.history[agent_name] or {}
     local cap = get_tool_output_cap(ctx)
     if role == "user" and type(content) == "string" and #content > cap then
@@ -171,7 +171,7 @@ function M.add_message(ctx, agent_name, role, content)
             content = content:sub(1, cap) .. "\n... [truncated]"
         end
     end
-    table.insert(ctx.history[agent_name], { role = role, content = content })
+    table.insert(ctx.history[agent_name], { role = role, content = content, kind = kind }) -- [MSV4:msg-kind]
     -- Emergency valve ONLY: 2x configured limits. Normal path never rewrites history.
     local h = ctx.history[agent_name]
     local max_msgs = get_max_messages(ctx)

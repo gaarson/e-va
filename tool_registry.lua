@@ -49,6 +49,18 @@ function M.get_manifest(tool_name)
     if not tool then return nil end
     return tool.manifest
 end
+-- [MSV4:ms-wildcard] exact name, trailing '*' prefix, or '*'
+function M.is_ms_tool(agent_cfg, tool_name)
+    if not agent_cfg or not agent_cfg.multi_stage_tools then return false end
+    for _, t in ipairs(agent_cfg.multi_stage_tools) do
+        if t == tool_name or t == "*" then return true end
+        if t:sub(-1) == "*" then
+            local prefix = t:sub(1, -2)
+            if tool_name:sub(1, #prefix) == prefix then return true end
+        end
+    end
+    return false
+end
 local function is_tool_allowed(agent_cfg, tool_name)
     if not agent_cfg or not agent_cfg.allowed_tools then return false end
     for _, allowed in ipairs(agent_cfg.allowed_tools) do
@@ -147,12 +159,7 @@ function M.get_detailed_tool_info(tool_name, agent_cfg)
     agent_cfg = agent_cfg or {}
     local tool = M.tools[tool_name]
     if not tool then return nil end
-    local is_ms = false
-    if agent_cfg.multi_stage_tools then
-        for _, t in ipairs(agent_cfg.multi_stage_tools) do
-            if t == tool_name then is_ms = true; break end
-        end
-    end
+    local is_ms = M.is_ms_tool(agent_cfg, tool_name) -- [MSV4:ms-wildcard]
     local extra = ""
     if is_ms and tool.multi_stage_doc then
         extra = "\n**MULTI-STAGE BEHAVIOR**: " .. tool.multi_stage_doc
@@ -172,8 +179,8 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
     if not allowed_tools or #allowed_tools == 0 then
         return "\n[SYSTEM WARNING]: You have NO tools assigned. You can only analyze context and chat."
     end
-    -- Cache key: based on allowed_tools (mode is always compact now)
-    local cache_key = table.concat(allowed_tools, ",") .. "|compact"
+    -- Cache key: based on allowed_tools + MS tools list [MSV4:ms-wildcard]
+    local cache_key = table.concat(allowed_tools, ",") .. "|compact|" .. table.concat(agent_cfg.multi_stage_tools or {}, ",")
     if M._manifest_cache_key == cache_key and M._manifest_cache[cache_key] then
         return M._manifest_cache[cache_key]
     end
@@ -230,7 +237,7 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
         if item.tool.mcp_parent then
             -- skip
         else
-            local is_ms = multi_stage_tools[item.name] == true
+            local is_ms = M.is_ms_tool(agent_cfg, item.name) -- [MSV4:ms-wildcard]
             local ms_tag = is_ms and " [MS]" or ""
             local mcp_tag = item.tool.is_mcp and " [MCP]" or ""
             table.insert(doc, string.format("- `%s`%s%s: %s", item.name, ms_tag, mcp_tag, item.tool.desc or ""))

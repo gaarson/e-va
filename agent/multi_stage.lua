@@ -525,7 +525,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         end
         ctx:add_message(agent_name, "system", string.format(
             "[MULTI-STAGE RESULT] Tool: %s. Iterations: %d.\n%s\n%s",
-            tool_name, step.iterations or 0, status_line, result_summary))
+            tool_name, step.iterations or 0, status_line, result_summary), "engine") -- [MSV4:msg-kind]
         if multi_exec.save_state then multi_exec:save_state() end
         -- [MSV3:signal-prop] propagate terminal signal instead of swallowing it
         if last_signal == "PIPELINE_NEXT_STAGE" then
@@ -550,7 +550,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             "\nWARNING: %d execution(s) already ran before the failure. Disk/external state MAY be partially changed. Verify before retrying.\n%s",
             applied, acc)
         end
-        ctx:add_message(agent_name, "system", err_summary)
+        ctx:add_message(agent_name, "system", err_summary, "engine") -- [MSV4:msg-kind]
         return "ERROR"
     end
 end

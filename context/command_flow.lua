@@ -34,6 +34,7 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
     local cmd, parse_err = executor:parse_command(raw_content)
     -- 1. No command -> conversation
     if not cmd then
+        ctx.consecutive_recoveries = 0 -- [MSV4:recoveries-persist] conversation clears the streak
         manager.add_message(ctx, agent_name, "assistant", utils.trim(raw_content))
         return { type = "CONVERSATION", hint = parse_err }
     end
@@ -85,7 +86,7 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
             cmd,
             prev_output_section
         )
-        manager.add_message(ctx, agent_name, "user", dup_msg)
+        manager.add_message(ctx, agent_name, "user", dup_msg, "engine") -- [MSV4:msg-kind]
         return { type = "DUPLICATE", message = dup_msg }
     end
     -- 2.6. Circuit breaker check: block tools in cooldown
@@ -109,7 +110,7 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
                         "Please wait %d turn(s) before retrying this tool. Try a different approach or tool.",
                         tool_name_cb, remaining
                     )
-                    manager.add_message(ctx, agent_name, "user", cb_msg)
+                    manager.add_message(ctx, agent_name, "user", cb_msg, "engine") -- [MSV4:msg-kind]
                     return { type = "CIRCUIT_BREAKER", message = cb_msg }
                 end
             end
@@ -161,6 +162,7 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
     end
     -- Record this command as executed for dedup purposes
     manager.add_executed_command(ctx, cmd)
+    ctx.consecutive_recoveries = 0 -- [MSV4:recoveries-persist] success clears the invalid-command streak
     -- 3.5. Circuit breaker: track failures and successes
     if cb_config and cb_config.enabled and tool_name then
         local is_failure = false
@@ -182,7 +184,7 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
                         "It will be blocked for %d turns. Consider alternative approaches.",
                         tool_name, cb_entry.failures, cb_config.cooldown_turns
                     )
-                    manager.add_message(ctx, agent_name, "user", warn_msg)
+                    manager.add_message(ctx, agent_name, "user", warn_msg, "engine") -- [MSV4:msg-kind]
                 end
             else
                 ctx.circuit_breaker_state[tool_name] = cb_entry
@@ -199,7 +201,7 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
     -- Add result to history as user/system
     if res.output then
         local sanitized_output = res.output
-        manager.add_message(ctx, agent_name, "user", sanitized_output)
+        manager.add_message(ctx, agent_name, "user", sanitized_output, "tool") -- [MSV4:msg-kind]
     end
     return { type = res.signal == "PIPELINE_NEXT_STAGE" and "COMPLETED" or "EXECUTED",
              tool = tool_name, output = res.output, signal = res.signal }

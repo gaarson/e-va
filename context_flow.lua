@@ -74,8 +74,8 @@ end
 -- ============================================================================
 -- HISTORY / KNOWLEDGE BASE (delegates to context.manager)
 -- ============================================================================
-function M:add_message(agent_name, role, content)
-    return manager.add_message(self, agent_name, role, content)
+function M:add_message(agent_name, role, content, kind) -- [MSV4:msg-kind]
+    return manager.add_message(self, agent_name, role, content, kind)
 end
 function M:get_history(agent_name)
     return manager.get_history(self, agent_name)
