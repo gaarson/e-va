@@ -60,6 +60,12 @@ local function resolve_profile(tool_name)
         observe = ms and ms.observe or nil,
         crystallize = ms and ms.crystallize or nil,
         is_mutation = manifest and manifest.is_mutation or false,
+        -- [MSV5:mutation-domain] disk | external | none (never guess "disk" for non-file tools)
+        mutation_domain = (ms and ms.mutation_domain)
+            or ((((ms and ms.target) or base.target) == "first_line") and "disk")
+            or ((ms and ms.read_only) and "none")
+            or ((manifest and manifest.is_mutation) and "external")
+            or "none",
     }
 end
 -- Tool outputs and engine injections are stored as role="user" but are NOT the task.

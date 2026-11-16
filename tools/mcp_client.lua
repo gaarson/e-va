@@ -211,6 +211,7 @@ function M.build_manifest(tool_schema, overrides)
             target = "none",
             dedup = ov.dedup or ((read_only or idempotent) and "none" or "exact"),
             read_only = read_only,
+            mutation_domain = read_only and "none" or "external", -- [MSV5:mutation-domain]
             policy = {
                 max_steps = ov.max_steps or (read_only and 4 or 1),
                 hitl_on_mutate = destructive,

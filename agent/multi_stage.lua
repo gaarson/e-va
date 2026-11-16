@@ -524,6 +524,8 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             status_line = "STATUS: PARTIAL/UNFINISHED (budget or iteration limit). Verify the result before relying on it. DO NOT REPEAT THIS OPERATION blindly."
         elseif profile.read_only or ms0.read_only then
             status_line = "OPERATION COMPLETED SUCCESSFULLY. DO NOT REPEAT THIS OPERATION."
+        elseif (profile.mutation_domain or ms0.mutation_domain) == "external" then -- [MSV5:mutation-domain]
+            status_line = "OPERATION EXECUTED SUCCESSFULLY (external state changed; this tool did NOT write local files). DO NOT REPEAT THIS OPERATION."
         else
             status_line = "CHANGE HAS BEEN APPLIED TO DISK SUCCESSFULLY. DO NOT REPEAT THIS OPERATION."
         end

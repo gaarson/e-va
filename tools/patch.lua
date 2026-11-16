@@ -72,6 +72,7 @@ This tool is marked [MS] (Multi-Stage). When you see this tag, use the SHORT-FOR
     ms = {
         target = "first_line",
         dedup = "target",
+        mutation_domain = "disk", -- [MSV5:mutation-domain]
         read_only = false,
         policy = { max_steps = 1, hitl_on_mutate = false, retry_on_fail = true },
         success_criteria = "The SEARCH/REPLACE blocks match the actual file content exactly. The patch applies without [PATCH FAILED]. The resulting file is syntactically valid.",
