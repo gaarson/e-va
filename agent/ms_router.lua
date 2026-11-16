@@ -162,7 +162,7 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
   if is_dup then
     logger.warn(string.format("[MS ROUTER] Duplicate MS command blocked: %s", tool_name))
     ctx:add_message(agent_name, "user",
-      "[SYSTEM: DUPLICATE COMMAND BLOCKED] You already executed this command successfully (multi-stage). Do NOT repeat it. Proceed to the next step.")
+      string.format("[SYSTEM: DUPLICATE COMMAND BLOCKED] Already executed successfully (multi-stage):\n||| COMMAND |||\n%s\n||| END_COMMAND |||\nDo NOT repeat it. Proceed to the next step.", parsed_cmd), "engine") -- [MSV5:dup-echo]
     return { action = "duplicate" }
   end
   local payload_body = (profile.target == "first_line") and rest_after_first_line(args) or args
@@ -225,6 +225,7 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
       success_criteria = profile.success_criteria,
       file_path = file_path,
       profile = profile, -- [MSV2:profile-passthrough]
+      reasoning_excerpt = utf8_safe_truncate(reasoning, 300), -- [MSV5:intent-echo]
       -- [MSV4:mixed-siblings] read-only episodes OR multi-step episodes may switch siblings
       episode_tools = (function()
         local pol = profile.policy or {}
@@ -243,7 +244,9 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
         table.sort(list)
         return list
       end)(),
-      initial_payload = (has_payload and payload_body) or (profile.read_only and "") or nil, -- [MSV3:ro-bare]
+      initial_payload = (has_payload and payload_body)
+          or ((profile.read_only or ((profile.policy or {}).max_steps or 1) > 1) and "")
+          or nil, -- [MSV5:mixed-bare]
     },
   }
 end

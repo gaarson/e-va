@@ -184,6 +184,16 @@ You are now inside an isolated worker episode. The global tool-invocation rules
 Each following message defines one stage and its own output format.
 Follow ONLY the format requested by the latest stage message.
 Never emit ||| COMMAND ||| markers inside this episode.]]
+-- [MSV5:worker-reasoning] keep the worker's own thinking in the append-only tail
+local function _append_assistant(tail, content, rd, agent_cfg)
+    local reason = (rd and rd.full_reason) or ""
+    if reason ~= "" and (not agent_cfg or agent_cfg.multi_stage_reasoning_echo ~= false) then
+        local cap = (agent_cfg and agent_cfg.multi_stage_reasoning_chars) or 4000
+        if #reason > cap then reason = require("utils").utf8_safe_truncate(reason, cap) .. "...[truncated]" end
+        content = "<thinking>\n" .. reason .. "\n</thinking>\n" .. content
+    end
+    table.insert(tail, { role = "assistant", content = content })
+end
 local function _stage_request(deps, agent_cfg, full_messages, agent_name, stage_label)
     local printer = deps.utils.stream_token_printer(agent_cfg)
     local rd, err = deps.llm.send_request(agent_cfg, full_messages, { on_token = printer })
@@ -191,41 +201,64 @@ local function _stage_request(deps, agent_cfg, full_messages, agent_name, stage_
     return rd, err
 end
 -- Returns content, response_data or nil,abort_reason
-local function _stage_call(deps, agent_cfg, full_messages, agent_name, label, stage, status_server)
+local function _stage_call(deps, agent_cfg, full_messages, agent_name, label, stage, status_server, tail, prefix)
     local max_tries = 2
-    for attempt = 1, max_tries do
+    local attempt = 1
+    local steered = 0 -- [MSV5:episode-steering]
+    while attempt <= max_tries do
         status_server.poll()
         if status_server.is_cancel_requested() then return nil, nil, "Cancelled via status server" end
         local rd, err = _stage_request(deps, agent_cfg, full_messages, agent_name, stage)
         if not rd then
             deps.logger.warn(string.format("[%s %s] network error (try %d/%d): %s", label, stage, attempt, max_tries, tostring(err)))
             if attempt == max_tries then return nil, nil, "Network error" end
+            attempt = attempt + 1
             socket.sleep(2)
         else
-            if rd.interrupted then return nil, nil, "Interrupted by user" end
-            local content = ""
-            if rd.choices and rd.choices[1] and rd.choices[1].message then
-                content = rd.choices[1].message.content or ""
-            end
-            if rd.finish_reason == "length" then
-                deps.logger.warn(string.format("[%s %s] truncated response (try %d/%d)", label, stage, attempt, max_tries))
-                if attempt == max_tries then return nil, nil, "Truncated response (max_tokens)" end
-                -- [MSV3:length-recover] sampling-only bump; KV-safe (no chat template change)
-                local p = agent_cfg.params
-                if p then
-                  local cur = p.max_tokens or 4096
-                  local cap = agent_cfg.multi_stage_max_tokens_cap or 32768
-                  if cur < cap then
-                    p.max_tokens = math.min(cur * 2, cap)
-                    deps.logger.info(string.format("[%s] length-recover: max_tokens bumped to %d", label, p.max_tokens))
-                  end
+            if rd.interrupted then
+                -- [MSV5:episode-steering] capture a correction and continue the SAME episode (append-only)
+                local correction
+                if require("ui.tty").is_tty then
+                    local cok, cap = pcall(function() return require("ui.interrupt").handle_interruption_with_capture(agent_name) end)
+                    if cok then correction = cap end
                 end
-            elseif deps.utils.trim(content) == "" then
-                deps.logger.warn(string.format("[%s %s] empty response (try %d/%d)", label, stage, attempt, max_tries))
-                if attempt == max_tries then return nil, nil, "Empty LLM response" end
-                socket.sleep(1)
+                if correction and deps.utils.trim(correction) ~= "" and tail and prefix and steered < 2 then
+                    steered = steered + 1
+                    table.insert(tail, { role = "user", content = "[USER CORRECTION DURING EPISODE]\n" .. correction })
+                    for i = #full_messages, 1, -1 do full_messages[i] = nil end
+                    for i = 1, #prefix do full_messages[i] = prefix[i] end
+                    for i = 1, #tail do full_messages[#full_messages + 1] = tail[i] end
+                    deps.logger.info(string.format("[%s %s] steering correction #%d applied", label, stage, steered))
+                else
+                    return nil, nil, "Interrupted by user"
+                end
             else
-                return content, rd, nil
+                local content = ""
+                if rd.choices and rd.choices[1] and rd.choices[1].message then
+                    content = rd.choices[1].message.content or ""
+                end
+                if rd.finish_reason == "length" then
+                    deps.logger.warn(string.format("[%s %s] truncated response (try %d/%d)", label, stage, attempt, max_tries))
+                    if attempt == max_tries then return nil, nil, "Truncated response (max_tokens)" end
+                    -- [MSV3:length-recover] sampling-only bump; KV-safe (no chat template change)
+                    local p = agent_cfg.params
+                    if p then
+                      local cur = p.max_tokens or 4096
+                      local cap = agent_cfg.multi_stage_max_tokens_cap or 32768
+                      if cur < cap then
+                        p.max_tokens = math.min(cur * 2, cap)
+                        deps.logger.info(string.format("[%s] length-recover: max_tokens bumped to %d", label, p.max_tokens))
+                      end
+                    end
+                    attempt = attempt + 1
+                elseif deps.utils.trim(content) == "" then
+                    deps.logger.warn(string.format("[%s %s] empty response (try %d/%d)", label, stage, attempt, max_tries))
+                    if attempt == max_tries then return nil, nil, "Empty LLM response" end
+                    attempt = attempt + 1
+                    socket.sleep(1)
+                else
+                    return content, rd, nil
+                end
             end
         end
     end
@@ -271,18 +304,27 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     local manifest0 = tool_registry.get_manifest(tool_name0)
     local ms0 = manifest0 and manifest0.ms or {}
     local step
+    local episode_active = false -- [MSV5:episode-active] true only when start_readonly really ran
     -- [MSV4:mixed-episode] multi-step episodes also for mutating tools with policy.max_steps>1
     local ep_pol = profile.policy or ms0.policy or {}
-    local readonly_mode = ((profile.read_only or ms0.read_only) or (ep_pol.max_steps or 1) > 1)
+    local episode_mode = ((profile.read_only or ms0.read_only) or (ep_pol.max_steps or 1) > 1)
         and skip_intent and intent_params
         and intent_params.initial_payload and multi_exec.start_readonly
-    if readonly_mode then
-        -- [MSV3:ro-bare] empty args on an MCP child would hit lazy-docs; use {} instead
+    if episode_mode then
+        -- [MSV5:ro-bare-generic] empty args would hit lazy-docs; {} only when it validates
         local ro_payload = intent_params.initial_payload
-        if ro_payload == "" and tool_registry.tools[tool_name0] and tool_registry.tools[tool_name0].mcp_parent then
+        local parsers0 = require("multi_stage_executor.parsers")
+        if ro_payload == "" and parsers0.validate_payload(tool_name0, "{}") then
           ro_payload = "{}"
         end
-        step = multi_exec:start_readonly(last_user_msg, intent_params.tool_name, ro_payload, profile)
+        if ro_payload == "" then
+          -- required args unknown: generate the payload first (never execute blind)
+          step = multi_exec:start_task_with_intent(last_user_msg, ctx.file_tree or "",
+            intent_params.tool_name, intent_params.payload_hint, intent_params.success_criteria, intent_params.file_path)
+        else
+          step = multi_exec:start_readonly(last_user_msg, intent_params.tool_name, ro_payload, profile)
+          episode_active = true
+        end
         multi_exec.episode_tools = intent_params.episode_tools -- [MSV3:multi-tool]
     elseif skip_intent and intent_params then
         step = multi_exec:start_task_with_intent(last_user_msg, ctx.file_tree or "",
@@ -308,7 +350,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             for i = 1, #tail do full_messages[#full_messages + 1] = tail[i] end
             deps.logger.info(string.format("[%s %s] LLM call #%d (prefix=%d msgs, tail=%d msgs)", label, step.stage, llm_calls + 1, prefix_len, #tail))
             ui.print_ai_prompt(agent_name, step.stage)
-            local content, rd, why = _stage_call(deps, agent_cfg, full_messages, agent_name, label, step.stage, status_server)
+            local content, rd, why = _stage_call(deps, agent_cfg, full_messages, agent_name, label, step.stage, status_server, tail, prefix)
             llm_calls = llm_calls + 1
             if not content then abort_reason = why; break end
             if rd and rd.usage and multi_exec.account_usage then
@@ -322,7 +364,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
                 deps.logger.info(string.format("[%s] cache: cached_tokens=%s prompt_tokens=%s",
                     label, tostring(rd.usage.prompt_tokens_details.cached_tokens), tostring(rd.usage.prompt_tokens)))
             end
-            table.insert(tail, { role = "assistant", content = content })
+            _append_assistant(tail, content, rd, agent_cfg) -- [MSV5:worker-reasoning]
             step = multi_exec:feed_response(content)
             if multi_exec.save_state then multi_exec:save_state() end
         elseif step.stage == "next_action" then
@@ -331,7 +373,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             for i = 1, prefix_len do full_messages[i] = prefix[i] end
             for i = 1, #tail do full_messages[#full_messages + 1] = tail[i] end
             ui.print_ai_prompt(agent_name, "next_action")
-            local content, rd, why = _stage_call(deps, agent_cfg, full_messages, agent_name, label, "next_action", status_server)
+            local content, rd, why = _stage_call(deps, agent_cfg, full_messages, agent_name, label, "next_action", status_server, tail, prefix)
             llm_calls = llm_calls + 1
             if not content then abort_reason = why; break end
             if rd and rd.usage and multi_exec.account_usage then
@@ -341,7 +383,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
                 total_cached = total_cached + (tonumber(cached) or 0)
                 total_completion = total_completion + (tonumber(rd.usage.completion_tokens) or 0)
             end
-            table.insert(tail, { role = "assistant", content = content })
+            _append_assistant(tail, content, rd, agent_cfg) -- [MSV5:worker-reasoning]
             step = multi_exec:feed_next_action(content)
         elseif step.stage == "execute" then
             deps.logger.info(string.format("[%s EXECUTE] Tool: %s", label, step.tool))
@@ -430,10 +472,14 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
                             observation = nil -- already in tail as multipart
                             observation_multipart_sent = true
                             -- [MSV4:observe-queue] observe images must also reach the main lane
+                            local queued = 0 -- [MSV5:image-queue-honesty]
                             if ctx.add_image then
-                                for _, img in ipairs(ores.images) do ctx:add_image(img.base64_data, img.mime_type) end
+                                for _, img in ipairs(ores.images) do
+                                    if ctx:add_image(img.base64_data, img.mime_type) then queued = queued + 1 end
+                                end
                             end
                             multi_exec._visual_images = (multi_exec._visual_images or 0) + #ores.images
+                            multi_exec._visual_queued = (multi_exec._visual_queued or 0) + queued -- [MSV5:image-queue-honesty]
                         end
                     else
                         observation = tostring(ores)
@@ -448,7 +494,14 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
                 table.insert(parts, { type = "image_url", image_url = { url = "data:" .. (img.mime_type or "image/png") .. ";base64," .. img.base64_data } })
               end
               table.insert(tail, { role = "user", content = parts })
+              local queued2 = 0 -- [MSV5:image-queue-honesty]
+              if ctx.add_image then
+                for _, img in ipairs(exec_result.images) do
+                  if ctx:add_image(img.base64_data, img.mime_type) then queued2 = queued2 + 1 end
+                end
+              end
               multi_exec._visual_images = (multi_exec._visual_images or 0) + #exec_result.images
+              multi_exec._visual_queued = (multi_exec._visual_queued or 0) + queued2 -- [MSV5:image-queue-honesty]
               if not observation or observation == "" then observation = note end
             end
             if observation and observation ~= "" then
@@ -458,7 +511,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
                 -- [MSV4:denied-done] finish honestly without review/retry
                 step = { stage = "done", denied = true, iterations = multi_exec.iteration or 1,
                     result = "[NOT EXECUTED] " .. tostring(exec_result.output or "") }
-            elseif readonly_mode then
+            elseif episode_active then -- [MSV5:episode-active]
                 step = multi_exec:feed_readonly_result(exec_result, observation)
             else
                 if observation and multi_exec.attach_observation then
@@ -493,10 +546,15 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         if type(profile.crystallize or ms0.crystallize) == "function" then
             local cok, cres = pcall(profile.crystallize or ms0.crystallize, multi_exec)
             result_summary = (cok and type(cres) == "string") and cres or tostring(step.result or "")
-        elseif multi_exec.get_crystallized and (readonly_mode or step.unfinished) then
+        elseif multi_exec.get_crystallized and (episode_active or step.unfinished) then -- [MSV5:episode-active]
             result_summary = multi_exec:get_crystallized()
         else
             result_summary = tostring(step.result or "")
+        end
+        -- [MSV5:intent-echo] preserve the agent's own rationale for this operation
+        local intent_line = intent_params and intent_params.reasoning_excerpt
+        if intent_line and intent_line ~= "" then
+            result_summary = "Agent intent: " .. intent_line .. "\n" .. result_summary
         end
         if #result_summary > 6000 then
             result_summary = result_summary:sub(1, 6000) .. '\n...[TRUNCATED - full transcript on disk]'
