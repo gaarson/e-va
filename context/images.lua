@@ -137,30 +137,34 @@ end
 -- ADD IMAGE
 -- ============================================================================
 function M.add_image(ctx, base64_data, mime_type)
-    if not base64_data or base64_data == "" then return end
+    if not base64_data or base64_data == "" then return false end
     mime_type = mime_type or "image/png"
+    ctx.images = ctx.images or {}
+    -- [MSV6:image-dedup] hash first; identical image already queued => idempotent success
+    local sum, len, step = 0, #base64_data, 64
+    for i = 1, len do
+        if i <= 256 or i % step == 0 then sum = (sum + string.byte(base64_data, i)) % 4294967295 end
+    end
+    local hash = string.format("%08x_%d", sum, len)
+    for _, img in ipairs(ctx.images) do
+        if img.hash == hash then return true end
+    end
     local max_imgs = (ctx.config.IMAGE_CONFIG and ctx.config.IMAGE_CONFIG.max_images_per_turn) or 10
     if #ctx.images >= max_imgs then
         logger.warn(string.format("[IMAGE] Image cap reached (%d). Rejecting new image.", max_imgs))
-        return false -- [MSV5:image-ack]
+        return false
     end
-    -- Compute inline hash for deduplication (sampled: first 256 bytes + every 64th byte)
-    local socket = require("socket")
-    local t_hash = socket.gettime()
-    local sum = 0
-    local len = #base64_data
-    local step = 64
-    for i = 1, len do
-        if i <= 256 or i % step == 0 then
-            sum = (sum + string.byte(base64_data, i)) % 4294967295
-        end
+    -- [MSV6:image-budget] inline images must respect the same byte budget as directory loads
+    local max_bytes = (ctx.config.IMAGE_CONFIG and ctx.config.IMAGE_CONFIG.max_images_base64_bytes) or (4 * 1024 * 1024)
+    local total = 0
+    for _, img in ipairs(ctx.images) do total = total + #(img.base64_data or "") end
+    if total + len > max_bytes then
+        logger.warn(string.format("[IMAGE] Byte budget exceeded (%d + %d > %d). Rejecting new image.", total, len, max_bytes))
+        return false
     end
-    local hash = string.format("%08x_%d", sum, len)
-    local hash_elapsed = socket.gettime() - t_hash
-    logger.info(string.format("[IMAGE DIAG] add_image hash: b64_len=%d, hash=%s, time=%.4fs", len, hash, hash_elapsed))
     table.insert(ctx.images, { base64_data = base64_data, mime_type = mime_type, hash = hash })
     ctx.images_loaded = true
-    return true -- [MSV5:image-ack]
+    return true -- [MSV6:image-dedup]
 end
 
 
@@ -215,6 +219,17 @@ function M.inject_images_into_messages(ctx, messages)
         end
     end
 
+    -- [MSV6:image-budget] enforce byte budget at injection too (inline images bypass load_images)
+    do
+        local max_bytes = (ctx.config.IMAGE_CONFIG and ctx.config.IMAGE_CONFIG.max_images_base64_bytes) or (4 * 1024 * 1024)
+        local budgeted, total = {}, 0
+        for _, img in ipairs(new_images) do
+            local sz = #(img.base64_data or "")
+            if total + sz <= max_bytes then budgeted[#budgeted + 1] = img; total = total + sz
+            else logger.warn(string.format("[IMAGE] inject: dropping image (%d bytes) over budget %d", sz, max_bytes)) end
+        end
+        new_images = budgeted
+    end
     if #new_images == 0 then
         return messages, 0, {}
     end

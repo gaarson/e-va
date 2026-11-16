@@ -158,6 +158,10 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
                 tool_name or "unknown", val_err))
         return { type = "ERROR", message = "Invalid tool response: " .. val_err }
     end
+    -- [MSV6:image-ownership] direct lane queues tool-produced images (MS runner does its own)
+    if res.images and ctx.add_image then
+        for _, img in ipairs(res.images) do ctx:add_image(img.base64_data, img.mime_type) end
+    end
     -- Save assistant response (trimmed if there was a command)
     local hist_content = raw_content
     if cmd:match("||| COMMAND |||") then

@@ -69,12 +69,8 @@ local function init(provided_config)
                         usage_doc,
                         function(args_string, ctx, agent_name)
                             local res = mcp.execute_tool(proc, tool.name, args_string, ctx)
-                            -- [MSV2:mcp-images] inject MCP screenshots into the image pipeline
-                            if res and res.images and ctx and ctx.add_image then
-                                for _, img in ipairs(res.images) do
-                                    ctx:add_image(img.base64_data, img.mime_type)
-                                end
-                            end
+                            -- [MSV6:image-ownership] lanes own queueing: direct lane = command_flow, MS lane = runner.
+                            -- Wrapper only RETURNS res.images; queueing here caused double-insertion in MS episodes.
                             if res and res.output then
                                 local max_tokens = (ctx.config.LIMITS and ctx.config.LIMITS.MCP_MAX_OUTPUT_TOKENS) or 4000
                                 local token_count = ctx:estimate_tokens(res.output)

@@ -463,6 +463,14 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
                 if ook and ores then
                     if type(ores) == "table" then
                         observation = ores.text or ""
+                        -- [MSV6:observe-cap] observe bypasses the MCP wrapper truncation; cap it here
+                        do
+                            local lim = ctx.config and ctx.config.LIMITS
+                            local max_chars = math.floor(((lim and lim.MCP_MAX_OUTPUT_TOKENS) or 4000) * ((lim and lim.CHARS_PER_TOKEN) or 3.5))
+                            if #observation > max_chars then
+                                observation = observation:sub(1, max_chars) .. "\n...[OBSERVATION TRUNCATED]"
+                            end
+                        end
                         if ores.images and #ores.images > 0 then
                             local parts = { { type = "text", text = "<observation>\n" .. observation .. "\n</observation>" } }
                             for _, img in ipairs(ores.images) do
