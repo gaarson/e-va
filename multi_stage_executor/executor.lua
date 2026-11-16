@@ -338,6 +338,7 @@ function M:start_task_with_intent(task, project_context, tool_name, payload_hint
         return { stage = "error", message = string.format("start_task_with_intent: tool '%s' is not allowed for agent '%s'.", tool_name, self.agent_name) }
     end
 
+    self:_capture_fs() -- [MSV4:artifacts]
     local complexity = parsers.estimate_complexity(tool_name, payload_hint, file_path)
 
     if complexity == "simple" then
@@ -749,6 +750,7 @@ function M:start_readonly(task, tool_name, payload, profile)
     self.intent_raw = self.intent.raw
     self.payload = payload
     self.readonly_profile = profile or {}
+    self:_capture_fs() -- [MSV4:artifacts]
     self.readonly_steps = 0
     self.observations = {}
     self.state = states.STATES.COMMAND_READY
@@ -793,14 +795,14 @@ function M:build_next_action_prompt()
     -- [MSV3:multi-tool] allow switching among read-only siblings of the same MCP server
     local tools_block, format_rule
     if self.episode_tools and #self.episode_tools > 1 then
-      tools_block = "Allowed read-only tools:\n" .. table.concat(self.episode_tools, "\n")
+      tools_block = "Allowed tools:\n" .. table.concat(self.episode_tools, "\n")
       format_rule = "Otherwise output ONLY one line: tool_name:{json payload} using an allowed tool."
     else
       tools_block = "Tool: " .. tostring(self.intent.TOOL)
       format_rule = "Otherwise output ONLY a new JSON payload for the SAME tool to gather the missing data."
     end
     return string.format([[
-[NEXT ACTION - READ-ONLY EPISODE]
+[NEXT ACTION - EPISODE]
 Goal: %s
 %s
 Steps used: %d / %d
@@ -852,6 +854,12 @@ function M:feed_next_action(content)
     self.state = states.STATES.COMMAND_READY
     return { stage = "execute", tool = self.intent.TOOL, payload = self.payload }
 end
+-- [MSV4:artifacts] snapshot file_states at episode start for artifact reporting
+function M:_capture_fs()
+    self._fs_before = {}
+    local fs = self.ctx and self.ctx.file_states
+    if type(fs) == "table" then for k, v in pairs(fs) do self._fs_before[k] = v end end
+end
 -- Deterministic crystallization: knowledge, not raw dump.
 function M:get_crystallized()
     local last = self.last_result or ""
@@ -867,6 +875,20 @@ function M:get_crystallized()
         local obs = self.observations[#self.observations]
         if #obs > 2000 then obs = obs:sub(1, 2000) .. "...[truncated]" end
         table.insert(parts, "key_observation:\n" .. obs)
+    end
+    -- [MSV4:artifacts] report files changed during this episode
+    local changed = {}
+    local fs = self.ctx and self.ctx.file_states
+    if type(fs) == "table" and self._fs_before then
+        for p, st in pairs(fs) do
+            if self._fs_before[p] ~= st and (st == "RECENTLY_MODIFIED" or st == "CREATED" or st == "MODIFIED") then
+                changed[#changed + 1] = p
+            end
+        end
+    end
+    if #changed > 0 then
+        table.sort(changed)
+        table.insert(parts, "artifacts: " .. table.concat(changed, ", "))
     end
     -- [MSV3:mcp-visual] main lane must know visual artifacts exist
     if (self._visual_images or 0) > 0 then

@@ -13,6 +13,7 @@ M.stream_token_printer = ui.stream.stream_token_printer
 M.flush_stream_buffer = ui.stream.flush_stream_buffer
 -- Re-export string functions
 M.trim = strings.trim
+M.utf8_safe_truncate = strings.utf8_safe_truncate -- [MSV4:utf8-truncate]
 M.normalize_path = strings.normalize_path
 -- Re-export config functions
 M.deep_merge = config.deep_merge

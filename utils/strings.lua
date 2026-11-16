@@ -19,4 +19,25 @@ function M.shell_quote(str)
     if not str or str == "" then return "''" end
     return "'" .. str:gsub("'", "'\''") .. "'"
 end
+-- [MSV4:utf8-truncate] byte-safe UTF-8 truncation (shared)
+function M.utf8_safe_truncate(s, max_len)
+    if not s or #s <= max_len then return s end
+    local cut = max_len
+    -- Walk back past continuation bytes to find the start of the character
+    while cut > 1 do
+        local b = string.byte(s, cut)
+        if b and b >= 0x80 and b < 0xC0 then cut = cut - 1 else break end
+    end
+    -- Now 'cut' points to either an ASCII byte or a lead byte
+    local b = string.byte(s, cut)
+    if b and b >= 0xC0 then
+        local clen = b >= 0xF0 and 4 or (b >= 0xE0 and 3 or 2)
+        if cut + clen - 1 > max_len then
+            cut = cut - 1 -- character doesn't fit, exclude it
+        else
+            cut = cut + clen - 1 -- character fits, include the full character
+        end
+    end
+    return s:sub(1, cut)
+end
 return M

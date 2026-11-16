@@ -8,13 +8,7 @@ local tool_registry = require("tool_registry")
 local multi_stage_executor = require("multi_stage_executor")
 local M = {}
 local function utf8_safe_truncate(s, max_len)
-  if not s or #s <= max_len then return s end
-  local cut = max_len
-  while cut > 1 do
-    local b = string.byte(s, cut)
-    if b and b >= 0x80 and b < 0xC0 then cut = cut - 1 else break end
-  end
-  return s:sub(1, cut)
+  return utils.utf8_safe_truncate(s, max_len) -- [MSV4:utf8-truncate]
 end
 local function default_has_payload(args)
   return utils.trim(args or "") ~= ""
@@ -225,15 +219,18 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
       success_criteria = profile.success_criteria,
       file_path = file_path,
       profile = profile, -- [MSV2:profile-passthrough]
-      -- [MSV3:multi-tool] read-only siblings of the same MCP server may be used in one episode
+      -- [MSV4:mixed-siblings] read-only episodes OR multi-step episodes may switch siblings
       episode_tools = (function()
-        if not profile.read_only then return nil end
+        local pol = profile.policy or {}
+        local mixed = (pol.max_steps or 1) > 1
+        if not (profile.read_only or mixed) then return nil end
         local t = tool_registry.tools[tool_name]
         if not (t and t.mcp_parent) then return nil end
         local list = {}
         for name, def in pairs(tool_registry.tools) do
-          if def.mcp_parent == t.mcp_parent and def.manifest and def.manifest.ms
-             and def.manifest.ms.read_only and tool_registry.is_tool_allowed(agent_cfg, name) then
+          local dms = def.manifest and def.manifest.ms
+          if def.mcp_parent == t.mcp_parent and dms and (dms.read_only or mixed)
+             and tool_registry.is_tool_allowed(agent_cfg, name) then
             list[#list + 1] = name
           end
         end

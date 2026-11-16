@@ -435,6 +435,11 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
                             table.insert(tail, { role = "user", content = parts })
                             observation = nil -- already in tail as multipart
                             observation_multipart_sent = true
+                            -- [MSV4:observe-queue] observe images must also reach the main lane
+                            if ctx.add_image then
+                                for _, img in ipairs(ores.images) do ctx:add_image(img.base64_data, img.mime_type) end
+                            end
+                            multi_exec._visual_images = (multi_exec._visual_images or 0) + #ores.images
                         end
                     else
                         observation = tostring(ores)
@@ -481,8 +486,8 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
         "[%s] episode metrics: llm_calls=%d steps=%d prompt=%d cached=%d(%d%%) completion=%d outcome=%s",
         label, llm_calls, (step.iterations or 0), total_prompt, total_cached, hit, total_completion, tostring(step.stage)))
     end
-    -- [MSV3:length-recover] restore sampling params after the episode
-    if agent_cfg.params and saved_max_tokens then
+    -- [MSV4:tokens-restore] restore even when original was nil
+    if agent_cfg.params then
       agent_cfg.params.max_tokens = saved_max_tokens
     end
     -- === ROLLBACK ===
