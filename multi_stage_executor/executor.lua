@@ -488,34 +488,29 @@ function M:feed_response(llm_response)
         local review, err = self:parse_review(llm_response)
 
         if not review then
-            local upper_resp = llm_response:upper()
-            local inferred_verdict = nil
-            -- (1) Check for explicit VERDICT: line first
-            local verdict_line = llm_response:match("VERDICT:%s*(%S+)")
-            if verdict_line then
-                verdict_line = verdict_line:upper()
-                if verdict_line == "APPROVE" then
-                    inferred_verdict = "APPROVE"
-                elseif verdict_line == "REVISE" then
-                    inferred_verdict = "REVISE"
-                end
-            end
-            -- (2) Keyword inference from upper-cased response
-            if not inferred_verdict then
-                if upper_resp:find("APPROVE") and not upper_resp:find("REVISE") then
-                    inferred_verdict = "APPROVE"
-                elseif upper_resp:find("REVISE") then
-                    inferred_verdict = "REVISE"
-                end
-            end
-            -- (3) Safe default
-            local final_verdict = inferred_verdict or "REVISE"
-            if inferred_verdict then
-                logger.warn(string.format("[MULTI-STAGE] Review parse failed. Inferred verdict: %s from keywords. Error: %s", final_verdict, err))
+            -- [MSV9:safe-review-fallback] No keyword inference for APPROVE.
+            -- First failure: retry with constrained prompt enforcing <REVIEW> format.
+            -- Second failure: default to REVISE (safe).
+            self._review_retries = (self._review_retries or 0) + 1
+            if self._review_retries <= 1 then
+                logger.warn(string.format("[MULTI-STAGE] Review parse failed (attempt %d). Retrying with constrained prompt. Error: %s", self._review_retries, err))
+                local constrained_prompt = string.format([[
+Your previous response could not be parsed. You MUST respond using EXACTLY this format:
+<REVIEW>
+VERDICT: APPROVE
+</REVIEW>
+or
+<REVIEW>
+VERDICT: REVISE
+CORRECTION: <describe what to fix>
+</REVIEW>
+No other text outside the <REVIEW> block. No explanations. Choose APPROVE or REVISE based on your assessment of the result above.
+]])
+                return { stage = "review", prompt = constrained_prompt }
             else
-                logger.warn(string.format("[MULTI-STAGE] Review parse failed and no VERDICT line found. Defaulting to REVISE (safe fallback). Error: %s", err))
+                logger.warn(string.format("[MULTI-STAGE] Review parse failed after %d retries. Defaulting to REVISE (safe fallback). Error: %s", self._review_retries, err))
+                self.review = { verdict = "REVISE", correction = "Reviewer response could not be parsed into a structured verdict after retry. Please regenerate with clearer output.", raw = utils.trim(llm_response) }
             end
-            self.review = { verdict = final_verdict, correction = "Reviewer response could not be parsed into a structured verdict. Please regenerate with clearer output.", raw = utils.trim(llm_response) }
         else
 
             self.review = review
@@ -524,7 +519,12 @@ function M:feed_response(llm_response)
 
         if self.review.verdict == "APPROVE" then
             self.state = states.STATES.APPROVED
-            return { stage = "done", result = self:get_accumulated_result(), iterations = self.iteration }
+            local done_step = { stage = "done", result = self:get_accumulated_result(), iterations = self.iteration }
+            -- [MSV8:false-success] honest status when last execution failed but reviewer approved
+            if self._last_exec_failed then
+                done_step.unfinished = true
+            end
+            return done_step
         end
         if self.review.verdict == "PARTIAL" then
             -- Partial approval: log which parts passed, treat as REVISE for the failed parts
@@ -647,6 +647,8 @@ function M:feed_execution_result(output)
         self.iteration  = self.iteration + 1
         return { stage = 'generate', system_context = self:build_generate_system_context(), prompt = self:build_generate_user_message() }
     end
+    -- [MSV8:false-success] remember if last execution failed (for honest status on APPROVE)
+    self._last_exec_failed = has_failure or nil
     self.state = states.STATES.REVIEWING
     return { stage = "review", prompt = self:build_review_prompt() }
 end
@@ -723,6 +725,8 @@ function M:reset()
     self._tools_used = nil -- [MSV3:multi-tool]
     self._ctx_snapshot = {} -- [MSV4:diff-revision]
     self.episode_tools = nil -- [MSV3:multi-tool]
+    self.observations = {} -- [MSV8:false-success] ensure get_crystallized() safe in mutating path
+    self._review_retries = 0 -- [MSV9:safe-review-fallback]
 end
 -- Fix #5: State persistence
 function M:save_state()
