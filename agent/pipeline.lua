@@ -136,21 +136,25 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                         if sig == "PIPELINE_NEXT_STAGE" then
                             ui.print_warning("Agent requested next stage. Type '/go' to proceed.")
                         elseif sig == "ERROR" then
-                            -- [MSV3:keep-engine-sums] roll back the user msg but KEEP engine fact summaries
+                            -- [MSV7:point-rollback] Remove ONLY the triggering user msg; preserve all
+                            -- assistant responses and tool outputs from prior AUTO_LOOP turns.
                             local hist_now = ctx.history[target_agent] or {}
-                            local kept = {}
-                            for i = hist_before + 1, #hist_now do
-                              local c = hist_now[i].content
-                              if type(c) == "string" and c:find("[MULTI-STAGE", 1, true) then
-                                kept[#kept + 1] = hist_now[i]
-                              end
+                            if #hist_now > hist_before and hist_now[hist_before + 1].role == "user" then
+                                table.remove(hist_now, hist_before + 1)
                             end
-                            while #hist_now > hist_before do table.remove(hist_now) end
-                            for _, m in ipairs(kept) do hist_now[#hist_now + 1] = m end
-                            if #kept > 0 then
-                              ui.print_error("Turn failed. Engine summaries preserved (state may be partially changed). Your message was not consumed; rephrase or continue.")
+                            -- Check for MS summaries to craft the right error message
+                            local has_ms_summary = false
+                            for i = hist_before + 1, #hist_now do
+                                local c = hist_now[i].content
+                                if type(c) == "string" and c:find("[MULTI-STAGE", 1, true) then
+                                    has_ms_summary = true
+                                    break
+                                end
+                            end
+                            if has_ms_summary then
+                                ui.print_error("Turn failed. Engine summaries preserved (state may be partially changed). Your message was not consumed; rephrase or continue.")
                             else
-                              ui.print_error("Received empty/error response from LLM. Your message was not consumed. Please try again.")
+                                ui.print_error("Received empty/error response from LLM. Your message was not consumed. Please try again.")
                             end
                         elseif sig == nil then
                             -- CONVERSATION (nil): normal chat response, no command executed

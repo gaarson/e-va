@@ -247,8 +247,28 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
         end
         return nil
     end
+    -- [MSV7:ms-retain] Save assistant reasoning BEFORE MS routing so it survives ERROR.
+    -- If MS does NOT route (returns nil), remove it — process_turn_response will add it.
+    local _ms_hist_content = content
+    if _ms_hist_content:find("||| COMMAND |||") then
+        local _idx = _ms_hist_content:find("||| COMMAND |||")
+        _ms_hist_content = _ms_hist_content:sub(1, _idx - 1)
+    end
+    _ms_hist_content = utils.trim(_ms_hist_content)
+    local _ms_saved_idx = nil
+    if _ms_hist_content ~= "" then
+        ctx:add_message(agent_name, "assistant", _ms_hist_content)
+        _ms_saved_idx = #(ctx.history[agent_name] or {})
+    end
     local ms_sig = try_ms_route(content, messages)
     if ms_sig then return ms_sig end
+    -- MS did not route: remove the pre-saved msg (process_turn_response will handle it)
+    if _ms_saved_idx then
+        local h = ctx.history[agent_name]
+        if h and #h >= _ms_saved_idx and h[_ms_saved_idx].role == "assistant" then
+            table.remove(h, _ms_saved_idx)
+        end
+    end
     -- HANDLE EMPTY RESPONSE: Strategy-pattern recovery
     if content == "" or utils.trim(content) == "" then
         logger.warn("[EMPTY RESPONSE] LLM returned empty content. Classifying failure and attempting targeted recovery...")

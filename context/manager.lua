@@ -178,7 +178,7 @@ function M.add_message(ctx, agent_name, role, content, kind) -- [MSV4:msg-kind]
     local max_tokens = get_max_tokens(ctx)
     local total_chars = 0
     for _, m in ipairs(h) do total_chars = total_chars + #(m.content or "") end
-    if #h > max_msgs * 2 or math.floor(total_chars / 4) > max_tokens * 2 then
+    if #h > max_msgs * 3 or math.floor(total_chars / 4) > max_tokens * 3 then
         logger.warn(string.format("[MANAGER] Hard cap exceeded for '%s' -> epoch compaction", agent_name))
         M.compact(ctx, agent_name)
     end

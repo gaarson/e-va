@@ -603,6 +603,7 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
             if dedup_policy == "target" and ctx.add_ms_executed then
                 local fp = multi_exec.file_path
                 ctx:add_ms_executed(last_tool_name .. ((fp and fp ~= "") and (":" .. fp) or ""))
+                if fp and fp ~= "" and ctx.mark_file_mutated then ctx:mark_file_mutated(fp) end -- [MSV7:self-invalidate]
             end
         end
         local status_line
