@@ -17,6 +17,11 @@ function M.generate_handoff_memo(ctx, agent_name, agent_cfg)
     local parts = {}
     local tokens = 0
     table.insert(parts, string.format("<handoff_memo agent=\"%s\">", agent_name))
+    -- Preserve rich memo set by tools (e.g. delegate_plan) before structural sections overwrite it
+    if ctx.handoff_memo and ctx.handoff_memo ~= "" then
+        table.insert(parts, "<architect_instructions>" .. ctx.handoff_memo .. "</architect_instructions>")
+        tokens = tokens + math.ceil(#ctx.handoff_memo / div)
+    end
     for _, sec in ipairs(sections) do
         if sec == "execution_plan" then
             local plan_text = builder.get_plan_text(ctx)

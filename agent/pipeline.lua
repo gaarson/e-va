@@ -54,9 +54,8 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
         ui.print_stage_header(current_stage_idx, #config.PIPELINE, tostring(stage.stage))
 
         local stage_complete = false
-
+        local transition_type = "forward"  -- "forward" | "backward" | "switch"
         -- Clear local history for new stage (but not knowledge base)
-
         while not stage_complete and turn < MAX_TURNS do
             turn = turn + 1
             status_server.poll()
@@ -86,6 +85,7 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                         if current_stage_idx > 1 then
                             ui.print_success(cmd.message)
                             current_stage_idx = current_stage_idx - 1
+                            transition_type = "backward"
                             stage_complete = true
                             break
                         else
@@ -94,6 +94,7 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                     elseif cmd.action == "SWITCH_STAGE" then
                         ui.print_success(cmd.message)
                         current_stage_idx = cmd.target_idx
+                        transition_type = "switch"
                         stage_complete = true
                         break
                     elseif cmd.action == "STATUS" then
@@ -235,48 +236,48 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
             os.exit(1)
         end
         if stage_complete then
-            -- Handoff logic before stage transition
-            if config.HANDOFF and config.HANDOFF.enabled and last_active_agent then
-                local agent_cfg = config.AGENTS[last_active_agent]
-                local memo = ctx:generate_handoff_memo(last_active_agent, agent_cfg)
-                ctx:set_handoff_memo(memo)
-                ctx:clear_history_for_stage(config.HANDOFF.clear_history)
-                ui.printer.highlight(string.format("[HANDOFF] Generated memo for agent '%s'. Strategy: %s", last_active_agent, config.HANDOFF.clear_history), ui.colors.cyan)
-
-                -- Load files from plan
-                if config.HANDOFF.auto_load_plan_files then
-                    ctx:get_handoff_files()
-                end
-
-                -- Inject files into context of next stage
-                if config.HANDOFF.pass_knowledge_base or config.HANDOFF.pass_pinned_files or config.HANDOFF.pass_requested_files then
-                    local next_agent = config.PIPELINE[current_stage_idx + 1] and config.PIPELINE[current_stage_idx + 1].agents[1] or "CODER"
-                    ctx:inject_handoff_files(next_agent)
-                    -- NOTE: Removed auto-pin loop here. Handoff files are already injected into
-                    -- the receiving agent's history as <file_context> blocks. Pinning them additionally
-                    -- would cause them to be re-injected via the recency block every turn, creating duplication.
-                    -- The recency-aware deduplication in builder.lua handles this correctly.
-                end
-            end
-
-            current_stage_idx = current_stage_idx + 1
-
-            -- Loop-back mechanism: if we've exceeded the pipeline, search backwards for an interactive stage
-            if current_stage_idx > #config.PIPELINE then
-                local interactive_idx = nil
-                for i = #config.PIPELINE, 1, -1 do
-                    if config.PIPELINE[i].mode == "interactive" then
-                        interactive_idx = i
-                        break
+            if transition_type == "forward" then
+                -- Handoff logic before forward stage transition
+                if config.HANDOFF and config.HANDOFF.enabled and last_active_agent then
+                    local agent_cfg = config.AGENTS[last_active_agent]
+                    local existing_memo = ctx.handoff_memo  -- Preserve rich memo from delegate_plan
+                    local memo = ctx:generate_handoff_memo(last_active_agent, agent_cfg)
+                    if existing_memo and existing_memo ~= "" then
+                        memo = "[ARCHITECT INSTRUCTIONS]\n" .. existing_memo .. "\n\n[STRUCTURAL CONTEXT]\n" .. memo
+                    end
+                    ctx:set_handoff_memo(memo)
+                    ctx:clear_history_for_stage(config.HANDOFF.clear_history)
+                    ui.printer.highlight(string.format("[HANDOFF] Generated memo for agent '%s'. Strategy: %s", last_active_agent, config.HANDOFF.clear_history), ui.colors.cyan)
+                    -- Load files from plan
+                    if config.HANDOFF.auto_load_plan_files then
+                        ctx:get_handoff_files()
+                    end
+                    -- Inject files into context of next stage
+                    if config.HANDOFF.pass_knowledge_base or config.HANDOFF.pass_pinned_files or config.HANDOFF.pass_requested_files then
+                        local next_agent = config.PIPELINE[current_stage_idx + 1] and config.PIPELINE[current_stage_idx + 1].agents[1] or "CODER"
+                        ctx:inject_handoff_files(next_agent)
                     end
                 end
-
-                if interactive_idx then
-                    logger.info(string.format("[LOOP-BACK] Pipeline completed. Resuming at interactive stage #%d: %s", interactive_idx, config.PIPELINE[interactive_idx].stage))
-                    current_stage_idx = interactive_idx
-                else
-                    logger.info("[PIPELINE] No interactive stage found. Terminating pipeline.")
+                current_stage_idx = current_stage_idx + 1
+                -- Loop-back mechanism: if we've exceeded the pipeline, search backwards for an interactive stage
+                if current_stage_idx > #config.PIPELINE then
+                    local interactive_idx = nil
+                    for i = #config.PIPELINE, 1, -1 do
+                        if config.PIPELINE[i].mode == "interactive" then
+                            interactive_idx = i
+                            break
+                        end
+                    end
+                    if interactive_idx then
+                        logger.info(string.format("[LOOP-BACK] Pipeline completed. Resuming at interactive stage #%d: %s", interactive_idx, config.PIPELINE[interactive_idx].stage))
+                        current_stage_idx = interactive_idx
+                    else
+                        logger.info("[PIPELINE] No interactive stage found. Terminating pipeline.")
+                    end
                 end
+            else
+                -- backward/switch: transition without handoff or increment
+                logger.info(string.format("[TRANSITION] %s -> stage %d (%s)", transition_type, current_stage_idx, tostring(config.PIPELINE[current_stage_idx].stage)))
             end
         end
     end
