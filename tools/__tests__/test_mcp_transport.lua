@@ -18,17 +18,19 @@ package.preload["ipc_mcp"] = function()
     }
 end
 local mcp = require("tools.mcp_client")
--- Test 1: normal call with images
-local added = {}
-local ctx = { add_image = function(_, b64, mime) table.insert(added, { b64, mime }) end }
-local res = mcp.execute_tool({}, "screenshot", "{}", ctx)
-assert(res.output:find("hello", 1, true), "text missing")
-assert(#res.images == 1, "images not returned from execute_tool")
--- images are injected by caller (tools/init.lua), NOT by mcp_client itself
--- so we verify they're in res.images but NOT auto-injected here
-assert(#added == 0, "mcp_client should NOT inject images directly; caller does it")
--- Test 2: isError path
-local res2 = mcp.execute_tool({}, "click", "{}", nil)
-assert(res2.signal == "FAILURE", "isError must map to FAILURE signal")
-assert(res2.output:find("[MCP EXECUTION ERROR]", 1, true), "isError must produce MCP EXECUTION ERROR output")
-print("PASSED: test_msv2_mcp_transport")
+describe("mcp transport", function()
+  it("normal call returns text and images without auto-injecting", function()
+    local added = {}
+    local ctx = { add_image = function(_, b64, mime) table.insert(added, { b64, mime }) end }
+    local res = mcp.execute_tool({}, "screenshot", "{}", ctx)
+    assert.is_truthy(res.output:find("hello", 1, true), "text missing")
+    assert.equals(1, #res.images, "images not returned from execute_tool")
+    -- images are injected by caller (tools/init.lua), NOT by mcp_client itself
+    assert.equals(0, #added, "mcp_client should NOT inject images directly; caller does it")
+  end)
+  it("isError response maps to FAILURE signal with MCP EXECUTION ERROR", function()
+    local res2 = mcp.execute_tool({}, "click", "{}", nil)
+    assert.equals("FAILURE", res2.signal, "isError must map to FAILURE signal")
+    assert.is_truthy(res2.output:find("[MCP EXECUTION ERROR]", 1, true), "isError must produce MCP EXECUTION ERROR output")
+  end)
+end)

@@ -1,19 +1,45 @@
 package.preload["ipc_mcp"] = function() return { spawn_mcp=function() return {} end } end
 local mcp = require("tools.mcp_client")
-local mf = mcp.build_manifest({
-    name = "navigate",
-    description = "Open URL",
-    inputSchema = { type="object", required={"url"}, properties={ url={type="string"} } },
-    annotations = { readOnlyHint=false, destructiveHint=true },
-})
-assert(mf.validate_payload('{"url":"https://x"}') == true)
-assert(mf.validate_payload('{}') == false)
-assert(mf.validate_payload('{"url":42}') == false)
-assert(mf.validate_payload('not json') == false)
-assert(mf.classify({ output="[MCP EXECUTION ERROR]: x" }) == false)
-assert(mf.classify({ output="ok" }) == true)
-assert(mf.ms.dedup == "exact" and mf.ms.read_only == false and mf.ms.policy.hitl_on_mutate == true)
-local ro = mcp.build_manifest({ name="screenshot", inputSchema={}, annotations={ readOnlyHint=true } })
-assert(ro.ms.read_only == true and ro.ms.dedup == "none" and ro.ms.policy.max_steps == 4)
-assert(ro.validate_payload("") == true)
-print("PASSED: test_msv2_mcp_manifest")
+describe("mcp build_manifest", function()
+  local mf, ro
+  before_each(function()
+    mf = mcp.build_manifest({
+        name = "navigate",
+        description = "Open URL",
+        inputSchema = { type="object", required={"url"}, properties={ url={type="string"} } },
+        annotations = { readOnlyHint=false, destructiveHint=true },
+    })
+    ro = mcp.build_manifest({ name="screenshot", inputSchema={}, annotations={ readOnlyHint=true } })
+  end)
+  it("validate_payload accepts valid JSON with required fields", function()
+    assert.is_true(mf.validate_payload('{"url":"https://x"}'))
+  end)
+  it("validate_payload rejects missing required fields", function()
+    assert.is_false(mf.validate_payload('{}'))
+  end)
+  it("validate_payload rejects wrong types", function()
+    assert.is_false(mf.validate_payload('{"url":42}'))
+  end)
+  it("validate_payload rejects non-JSON input", function()
+    assert.is_false(mf.validate_payload('not json'))
+  end)
+  it("classify detects MCP execution error", function()
+    assert.is_false(mf.classify({ output="[MCP EXECUTION ERROR]: x" }))
+  end)
+  it("classify accepts normal output", function()
+    assert.is_true(mf.classify({ output="ok" }))
+  end)
+  it("destructive manifest has correct ms properties", function()
+    assert.equals("exact", mf.ms.dedup)
+    assert.is_false(mf.ms.read_only)
+    assert.is_true(mf.ms.policy.hitl_on_mutate)
+  end)
+  it("read-only manifest has correct ms properties", function()
+    assert.is_true(ro.ms.read_only)
+    assert.equals("none", ro.ms.dedup)
+    assert.equals(4, ro.ms.policy.max_steps)
+  end)
+  it("read-only manifest accepts empty payload", function()
+    assert.is_true(ro.validate_payload(""))
+  end)
+end)
