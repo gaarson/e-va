@@ -45,7 +45,8 @@ function M.explore_directory(root_path, target_subpath, max_depth)
         if rel ~= "" and rel ~= full_target then
             local full_path = root_path .. "/" .. rel
             local safe_full_path = strings.shell_quote(full_path)
-            local is_dir = os.execute(string.format("test -d %s", safe_full_path)) == 0
+            local ok, how, code = os.execute(string.format("test -d %s", safe_full_path))
+            local is_dir = (ok and code == 0)
             if is_dir then
                 table.insert(files, "  " .. rel .. "/")
             else

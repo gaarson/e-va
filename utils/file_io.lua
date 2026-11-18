@@ -125,8 +125,8 @@ end
 function M.cleanup_backups(root_path)
     local safe_root = strings.shell_quote(root_path)
     local cmd = string.format("find %s -type f -name '*.bak' -delete 2>&1", safe_root)
-    local ok = os.execute(cmd)
-    return ok == 0
+    local ok, how, code = os.execute(cmd)
+    return ok and code == 0
 end
 function M.replace_lines(full_path, start_line, end_line, new_code)
     local content, err = M.read_file_range(full_path)

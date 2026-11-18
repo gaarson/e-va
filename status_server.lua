@@ -42,9 +42,9 @@ local function _parse_request(raw)
     if not method or not path then return nil, nil, nil end
     -- Parse query string
     local query = {}
-    local qstr = path:match("\\?(.+)$")
+    local qstr = path:match("%?(.+)$")
     if qstr then
-        path = path:match("^(.-)\\?.*$") or path
+        path = path:match("^(.-)%?.*$") or path
         for k, v in qstr:gmatch("(%w+)=(%w+)") do
             query[k] = v
         end
@@ -208,9 +208,9 @@ function M.poll()
             local method, path = first_line:match("^(%S+)%s+(%S+)")
             local query = {}
             if path then
-                local qstr = path:match("\\?(.+)$")
+                local qstr = path:match("%?(.+)$")
                 if qstr then
-                    path = path:match("^(.-)\\?.*$") or path
+                    path = path:match("^(.-)%?.*$") or path
                     for k, v in qstr:gmatch("(%w+)=(%w+)") do
                         query[k] = v
                     end

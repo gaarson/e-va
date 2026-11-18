@@ -350,7 +350,7 @@ function M:start_task_with_intent(task, project_context, tool_name, payload_hint
 
     if complexity == "simple" then
         self.max_iterations = 2 -- [MSV5:simple-revision] allow exactly one revision
-        logger.info(string.format("[MULTI-STAGE] Complexity heuristic: '%s' classified as SIMPLE. Limiting to 1 iteration (simple task). Review still runs but cannot revise.", tool_name))
+        logger.info(string.format("[MULTI-STAGE] Complexity heuristic: '%s' classified as SIMPLE. Limiting to 2 iterations (1 initial + 1 revision). Review still runs but cannot revise.", tool_name))
     end
 
     self.task      = task

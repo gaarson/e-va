@@ -27,7 +27,15 @@ local project_root = os.getenv("PROJECT_ROOT") or "."
 -- 1. Load Config
 local config = assert(config_loader.load_config(agent_home, project_root, utils), "CRITICAL: Could not load config")
 -- 1.2 Startup Diagnostics
-ui.diagnostics.print_startup_diagnostics(config)
+local _env = {
+    AGENT_HOME = os.getenv("AGENT_HOME"),
+    PROJECT_ROOT = os.getenv("PROJECT_ROOT"),
+    EVA_STATUS_PORT = os.getenv("EVA_STATUS_PORT"),
+    LLM_BASE_URL = os.getenv("LLM_BASE_URL"),
+    LLM_MODEL = os.getenv("LLM_MODEL"),
+    LLM_API_KEY = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY"),
+}
+ui.diagnostics.print_startup_diagnostics(config, _env)
 -- 1.5 Start Observability (Status Server + JSON Logger)
 local status_port = tonumber(os.getenv("EVA_STATUS_PORT")) or 8080
 status_server.start(status_port)

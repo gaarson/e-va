@@ -287,10 +287,13 @@ function M.get_handoff_files(ctx)
     end
     -- 4. Remaining knowledge base files (if needed)
     if ctx.config.HANDOFF.pass_knowledge_base then
+        local count = 0
+        for _ in pairs(files_to_pass) do count = count + 1 end
         for path, _ in pairs(ctx.knowledge_base) do
             if not files_to_pass[path] then
                 files_to_pass[path] = true
-                if #files_to_pass >= max_files then break end
+                count = count + 1
+                if count >= max_files then break end
             end
         end
     end

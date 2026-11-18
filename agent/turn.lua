@@ -186,7 +186,6 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
         local diag_msg = string.format("FATAL: Network unreachable after %d attempts. Err=%s, URL=%s, Model=%s",
             max_retries, tostring(err or "nil"), agent_cfg.url or "UNSET", agent_cfg.model or "UNSET")
         logger.error(diag_msg)
-        logger.error(diag_msg)
         status_server.add_log(string.format("Turn %d ERROR: Network unreachable for agent %s (URL=%s, Model=%s)",
             turn, agent_name, agent_cfg.url or "UNSET", agent_cfg.model or "UNSET"))
         -- Print colored [FATAL FAILURE] block
@@ -212,7 +211,7 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
     -- 1. Extract response content FIRST
     local content = ""
     if response_data.choices and response_data.choices[1] and response_data.choices[1].message then
-        content = response_data.choices[1].message.content
+        content = response_data.choices[1].message.content or ""
     end
     -- Store reasoning separately for tool access (multi-stage generate, etc.)
     if response_data.full_reason and response_data.full_reason ~= "" then

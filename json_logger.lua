@@ -13,7 +13,7 @@ local _fd3 = nil
 local _stderr_fallback = true
 -- ISO 8601 timestamp
 local function iso_timestamp()
-    return os.date("%Y-%m-%dT%H:%M:%SZ")
+    return os.date("!%Y-%m-%dT%H:%M:%SZ")
 end
 -- Open structured log file
 local function open_log_file()

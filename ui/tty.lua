@@ -16,10 +16,10 @@ function M.detect()
     end
 
     -- Fallback 2: Shell test (POSIX)
-    local ok, result = pcall(function()
-        return os.execute('test -t 1 >/dev/null 2>&1 && echo 1 || echo 0')
+    local ok, exec_ok, how, code = pcall(function()
+        return os.execute('test -t 1 >/dev/null 2>&1')
     end)
-    if ok and result == 0 then
+    if ok and exec_ok and code == 0 then
         return true
     end
 

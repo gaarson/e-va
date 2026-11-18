@@ -164,7 +164,7 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
     end
     -- Save assistant response (trimmed if there was a command)
     local hist_content = raw_content
-    if cmd:match("||| COMMAND |||") then
+    if raw_content:find("||| COMMAND |||") then
         local idx = raw_content:find("||| COMMAND |||")
         hist_content = raw_content:sub(1, idx - 1)
     end
