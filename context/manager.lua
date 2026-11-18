@@ -70,7 +70,8 @@ local function _dedup_file_contexts(ctx, agent_name)
             local new_content = msg.content
             for path, latest_idx in pairs(latest_occurrence) do
                 if latest_idx > i then
-                    new_content = new_content:gsub('<file_context%s+path="' .. path .. '"[^>]-[^<]-</file_context>', '')
+                    local escaped_path = path:gsub("([%.%+%-%*%[%]%(%)%$%^])", "%%%1")
+                    new_content = new_content:gsub('<file_context%s+path="' .. escaped_path .. '">.-</file_context>', '')
                 end
             end
             new_content = new_content:gsub("\n\n\n+", "\n\n")
@@ -531,19 +532,18 @@ function M.summarize_history(ctx, agent_name, keep_count)
     if summarize_to < 2 then return "Nothing to summarize." end
 
     local summary_parts = {}
-    for i = 1, summarize_to do
+    for i = 2, summarize_to do
         local msg = history[i]
         if msg and msg.content then
             table.insert(summary_parts, string.format("[%s]: %s", msg.role, msg.content:sub(1, 200)))
         end
     end
-
     local summary_text = "[SUMMARY]\n" .. table.concat(summary_parts, "\n")
-    -- Remove summarized messages and insert summary
-    for i = summarize_to, 1, -1 do
+    -- Remove summarized messages (preserve system prompt at index 1) and insert summary at position 2
+    for i = summarize_to, 2, -1 do
         table.remove(history, i)
     end
-    table.insert(history, { role = "user", content = summary_text })
+    table.insert(history, 2, { role = "user", content = summary_text })
 
     logger.info(string.format("[MANAGER] Summarized %d messages for '%s'", summarize_to, agent_name))
     return string.format("Summarized %d messages into digest.", summarize_to)

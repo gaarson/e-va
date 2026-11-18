@@ -450,7 +450,7 @@ function M:feed_response(llm_response)
                 return { stage = "error", message = "Payload validation failed after " .. self.validation_retries .. " retries: " .. err_msg }
             end
             logger.warn(string.format("[MULTI-STAGE] Payload validation failed (attempt %d/%d) for tool '%s': %s. Requesting regeneration.", self.validation_retries, self.max_validation_retries, self.intent.TOOL, err_msg))
-            self.corrections[#self.corrections + 1] = "PAYLOAD VALIDATION ERROR: " .. err_msg .. ". Please fix the payload to satisfy validation requirements."
+            -- [MSV10:revision-dedup] _merge_correction handles the insert; no manual double-add
             self.intent_raw = self:_merge_correction("PAYLOAD VALIDATION ERROR: " .. err_msg .. ". Please fix the payload to satisfy validation requirements.")
             self.state = states.STATES.REVISING
             self.iteration = self.iteration + 1
@@ -657,8 +657,9 @@ end
 function M:_merge_correction(correction)
     local new_corrections = self.corrections
     table.insert(new_corrections, correction)
-    if not self.intent_raw then
-        self.intent_raw = self.intent and self.intent.raw or ""
+    -- [MSV10:revision-dedup] Store original intent base once; rebuild REVISION from scratch each time (O(n) not O(n²))
+    if not self._intent_base then
+        self._intent_base = self.intent_raw or (self.intent and self.intent.raw) or ""
     end
     local revision_parts = {}
     -- Fix #4: Keep full corrections for iterations 1-3 (not 1-2)
@@ -676,7 +677,7 @@ function M:_merge_correction(correction)
         -- Keep only the latest correction in full
         table.insert(revision_parts, string.format("Correction #%d (latest):\n%s", #new_corrections, new_corrections[#new_corrections]))
     end
-    return self.intent_raw
+    return self._intent_base
         .. "\n\n<REVISION iteration=\"" .. self.iteration .. "\">\n"
         .. "Previous attempt failed. Reviewer notes:\n"
         .. table.concat(revision_parts, "\n\n") .. "\n"
@@ -724,6 +725,7 @@ function M:reset()
     self.episode_policy = nil -- [MSV3:retry-policy]
     self._tools_used = nil -- [MSV3:multi-tool]
     self._ctx_snapshot = {} -- [MSV4:diff-revision]
+    self._intent_base = nil -- [MSV10:revision-dedup]
     self.episode_tools = nil -- [MSV3:multi-tool]
     self.observations = {} -- [MSV8:false-success] ensure get_crystallized() safe in mutating path
     self._review_retries = 0 -- [MSV9:safe-review-fallback]
