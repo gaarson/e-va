@@ -45,6 +45,7 @@ M.estimate_image_tokens = images.estimate_image_tokens
 M.get_image_dimensions = images.get_image_dimensions
 M.compress_image = images.compress_image
 M.load_images_from_dir = images.load_images_from_dir
+M._compute_image_hash = images._compute_image_hash
 M._compress_stats = images._compress_stats
 -- Re-export diff functions
 M.compute_diff = diff.compute_diff

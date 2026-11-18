@@ -118,16 +118,16 @@ function M.trim_images(ctx, max_count, max_total_bytes)
             ctx.images = trimmed
         end
     end
-    -- Phase 2: Trim oldest images (first in array = oldest) to fit count budget
+    -- Phase 2: Trim oldest images (last in array = oldest, since sorted newest-first) to fit count budget
     while #ctx.images > max_count do
-        local removed = table.remove(ctx.images, 1)  -- remove oldest (head)
+        local removed = table.remove(ctx.images)  -- remove oldest (tail)
         logger.info(string.format("[IMAGE] trim_images: removed oldest image (hash=%s) to fit count cap %d", removed.hash or "nil", max_count))
     end
     -- Phase 3: Trim oldest images to fit byte budget
     local total_b64 = 0
     for _, img in ipairs(ctx.images) do total_b64 = total_b64 + #(img.base64_data or "") end
     while total_b64 > max_total_bytes and #ctx.images > 0 do
-        local removed = table.remove(ctx.images, 1)  -- remove oldest
+        local removed = table.remove(ctx.images)  -- remove oldest (tail)
         total_b64 = total_b64 - #(removed.base64_data or "")
         logger.info(string.format("[IMAGE] trim_images: removed oldest image (hash=%s, %d bytes) to fit byte budget %d", removed.hash or "nil", #(removed.base64_data or ""), max_total_bytes))
     end
@@ -141,11 +141,8 @@ function M.add_image(ctx, base64_data, mime_type)
     mime_type = mime_type or "image/png"
     ctx.images = ctx.images or {}
     -- [MSV6:image-dedup] hash first; identical image already queued => idempotent success
-    local sum, len, step = 0, #base64_data, 64
-    for i = 1, len do
-        if i <= 256 or i % step == 0 then sum = (sum + string.byte(base64_data, i)) % 4294967295 end
-    end
-    local hash = string.format("%08x_%d", sum, len)
+    local len = #base64_data
+    local hash = utils._compute_image_hash(base64_data)
     for _, img in ipairs(ctx.images) do
         if img.hash == hash then return true end
     end

@@ -53,15 +53,16 @@ describe("trim_images", function()
         images.trim_images(ctx)
         assert.equals(10, #ctx.images, "Should trim to max_images_per_turn=10")
     end)
-    it("Phase 2: keeps newest images (tail of array)", function()
+    it("Phase 2: keeps newest images (head of array, newest-first order)", function()
         local imgs = {}
-        for i = 1, 15 do
+        for i = 15, 1, -1 do
             table.insert(imgs, make_img({ hash = "h" .. i }))
         end
+        -- imgs[1] = h15 (newest), imgs[15] = h1 (oldest)
         local ctx = make_ctx({ images = imgs })
         images.trim_images(ctx)
-        assert.equals("h15", ctx.images[#ctx.images].hash, "Newest image should be kept")
-        assert.equals("h6", ctx.images[1].hash, "Oldest trimmed, h6 should remain first")
+        assert.equals("h15", ctx.images[1].hash, "Newest image (head) should be kept")
+        assert.equals("h6", ctx.images[#ctx.images].hash, "Oldest survivor should be h6 (tail)")
     end)
     it("Phase 3: trims by byte budget", function()
         local imgs = {}
@@ -308,5 +309,46 @@ describe("config parameter binding", function()
             assert.is_true(w <= 256, string.format("Width %d should be <= 256 after compression", w))
         end
         os.execute("rm -rf " .. test_dir)
+    end)
+end)
+-- ============================================================
+-- TEST GROUP 6: BUG REGRESSION — trim order & hash consistency
+-- ============================================================
+describe("BUG: trim removes OLDEST (tail) not NEWEST (head)", function()
+    it("when array is newest-first (as produced by load_images), trim keeps head", function()
+        -- Simulate post-load_images state: index 1 = newest, last = oldest
+        local imgs = {}
+        for i = 15, 1, -1 do
+            table.insert(imgs, make_img({ hash = "img_" .. i }))
+        end
+        -- imgs[1].hash == "img_15" (newest), imgs[15].hash == "img_1" (oldest)
+        local ctx = make_ctx({ images = imgs })
+        images.trim_images(ctx, 10)
+        -- After trim to 10: should keep newest (img_15..img_6), drop oldest (img_5..img_1)
+        assert.equals("img_15", ctx.images[1].hash,
+            "Newest image (head) must survive trim")
+        assert.equals("img_6", ctx.images[#ctx.images].hash,
+            "Oldest surviving image should be img_6 (tail)")
+    end)
+end)
+describe("BUG: add_image hash matches _compute_image_hash (cross-dedup)", function()
+    it("same base64 data produces identical hash via both code paths (>512 bytes)", function()
+        -- Synthetic data: 1000 bytes with varying values so sampling patterns diverge
+        local b64 = {}
+        for i = 1, 1000 do
+            b64[i] = string.char((i * 7) % 255 + 1)
+        end
+        local data = table.concat(b64)
+        assert.equals(1000, #data, "Test data must be 1000 bytes")
+        -- Path A: hash from _compute_image_hash (loader algorithm)
+        local hash_from_loader = utils_images._compute_image_hash(data)
+        -- Path B: hash from add_image (inline algorithm)
+        local ctx = make_ctx({ images = {} })
+        images.add_image(ctx, data, "image/png")
+        local hash_from_add = ctx.images[1] and ctx.images[1].hash or nil
+        assert.is_not_nil(hash_from_add, "add_image should produce a hash")
+        assert.equals(hash_from_loader, hash_from_add,
+            string.format("Hash mismatch: loader=%s, add_image=%s — cross-dedup broken",
+                tostring(hash_from_loader), tostring(hash_from_add)))
     end)
 end)
