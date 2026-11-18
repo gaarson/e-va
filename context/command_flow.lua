@@ -31,6 +31,19 @@ end
 -- PROCESS TURN RESPONSE
 -- ============================================================================
 function M.process_turn_response(ctx, agent_name, raw_content, executor)
+    -- [SYNTAX-GUARD] Non-native tool syntax: the reply is discarded (never stored),
+    -- the model gets a fresh instruction rendered from tool_registry.
+    -- No dedup/CB accounting: this is a formatting error, not a tool failure.
+    local g = require("command_syntax").guard(ctx, agent_name, raw_content)
+    if g then
+        if g.type == "ERROR" then
+            manager.add_message(ctx, agent_name, "user", g.message, "engine")
+            return { type = "ERROR", message = g.message, syntax = true }
+        end
+        -- Message injection for RETRY is done by the caller (agent/turn.lua),
+        -- exactly like the existing validation-RETRY path. No duplicate injection here.
+        return { type = "RETRY", message = g.message, syntax = true }
+    end
     local cmd, parse_err = executor:parse_command(raw_content)
     -- 1. No command -> conversation
     if not cmd then
@@ -162,19 +175,10 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
     if res.images and ctx.add_image then
         for _, img in ipairs(res.images) do ctx:add_image(img.base64_data, img.mime_type) end
     end
-    -- Save assistant response (trimmed if there was a command)
-    local hist_content = raw_content
-    if raw_content:find("||| COMMAND |||") then
-        local idx = raw_content:find("||| COMMAND |||")
-        hist_content = raw_content:sub(1, idx - 1)
-    end
-    local trimmed_hist = utils.trim(hist_content)
+    -- Save full assistant response including the command block
+    local trimmed_hist = utils.trim(raw_content)
     if trimmed_hist ~= "" then
         manager.add_message(ctx, agent_name, "assistant", trimmed_hist)
-    end
-    -- If response was only a command, add system marker to preserve role alternation
-    if trimmed_hist == "" and cmd then
-        manager.add_message(ctx, agent_name, "assistant", "[SYSTEM: Executing command without additional reasoning]")
     end
     if ctx.flow_config.command_flow.auto_squash_on_mutation then
         manager.squash_last_mutation(ctx, agent_name)

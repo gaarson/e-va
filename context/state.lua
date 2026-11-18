@@ -24,8 +24,8 @@ function M.validate_snapshot(state)
         "last_actions", "turn_requested_files", "calibration_data",
         "coder_feedback", "task_outcomes", "executed_commands", "ms_executed",
         "file_access_rank", "search_history", "pinned_files",
-        "promoted_files", "circuit_breaker_state"
-    }
+        "promoted_files", "circuit_breaker_state", "syntax_retries"
+        }
     for _, field in ipairs(required_tables) do
         if state[field] ~= nil and type(state[field]) ~= "table" then
             return false, string.format("Field '%s' must be a table, got %s", field, type(state[field]))
@@ -74,6 +74,7 @@ function M.snapshot(ctx)
             images_loaded = ctx.images_loaded,
             last_sent_image_hashes = ctx.last_sent_image_hashes,
             consecutive_recoveries = ctx.consecutive_recoveries,
+            syntax_retries = ctx.syntax_retries,
             recent_tool_outputs = ctx.recent_tool_outputs
         })
     end)
@@ -141,6 +142,7 @@ function M.load_from_snapshot(ctx, json_str)
     ctx.images_loaded = state.images_loaded or false
     ctx.last_sent_image_hashes = state.last_sent_image_hashes or {}
     ctx.consecutive_recoveries = state.consecutive_recoveries or 0
+    ctx.syntax_retries = state.syntax_retries or {}
     ctx.recent_tool_outputs = state.recent_tool_outputs or {}
     return true
 end
@@ -184,6 +186,7 @@ function M.reset(ctx)
     ctx.executed_commands = {}
     ctx.ms_executed = {}
     ctx.circuit_breaker_state = {} -- [MSV3:cb-snapshot]
+    ctx.syntax_retries = {}
 end
 -- ============================================================================
 -- UPDATE SUMMARY

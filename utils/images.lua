@@ -8,7 +8,7 @@ local M = {}
 M._compress_stats = { total = 0, compressed = 0, skipped = 0, failed = 0 }
 -- Simple hash function for image deduplication (O(1) constant sampling)
 -- Samples: first 256 bytes, last 128 bytes, and stride-256 positions
-local function _compute_image_hash(data)
+function M._compute_image_hash(data)
     if not data or #data == 0 then return "" end
     local sum = 0
     local len = #data
@@ -245,7 +245,7 @@ function M.load_images_from_dir(dir_path, max_dim, quality)
                 end
                 if data and #data > 0 then
                     local b64 = encoding.base64_encode(data)
-                    local hash = _compute_image_hash(b64)
+                    local hash = M._compute_image_hash(b64)
                     logger.info(string.format("[IMAGE] Loaded image: path=%s, mime=%s, b64_len=%d", line, mime, #b64))
                     table.insert(images, {
                         path = line,

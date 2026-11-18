@@ -246,8 +246,27 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
         end
         return nil
     end
+    -- [SYNTAX-GUARD] Must run BEFORE anything is written to history and BEFORE MS routing.
+    -- A non-native reply is dropped entirely; the model receives a registry-rendered
+    -- instruction and the turn is retried via AUTO_LOOP.
+    do
+        local g = require("command_syntax").guard(ctx, agent_name, content)
+        if g then
+            logger.warn(string.format("[SYNTAX GUARD] %s dialect=%s where=%s attempt=%d",
+            g.type, tostring(g.info.dialect), tostring(g.info.where), g.attempt))
+            status_server.add_log(string.format("Turn %d: invalid tool syntax (%s), attempt %d",
+            turn, tostring(g.info.dialect), g.attempt))
+            ctx:add_message(agent_name, "user", g.message, "engine")
+            save_state()
+            if g.type == "ERROR" then
+              ui.print_error("Model keeps emitting non-native tool syntax. Turn aborted.")
+              return "ERROR"
+            end
+            return "AUTO_LOOP"
+        end
+    end
+
     -- [MSV7:ms-retain] Save assistant reasoning BEFORE MS routing so it survives ERROR.
-    -- If MS does NOT route (returns nil), remove it — process_turn_response will add it.
     local _ms_hist_content = content
     if _ms_hist_content:find("||| COMMAND |||") then
         local _idx = _ms_hist_content:find("||| COMMAND |||")

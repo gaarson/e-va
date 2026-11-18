@@ -1,7 +1,11 @@
 local M = {}
 local utils = require("utils")
 local registry = require("tool_registry")
+local syntax = require("command_syntax")
 
+-- Marker patterns live in command_syntax (single source of truth).
+M.START_MARKER_PAT = "^%s*|+%s*COMMAND%s*|+%s*\\*$"
+M.END_MARKER_PAT   = "^%s*|+%s*END_COMMAND%s*|+%s*\\*$"
 M.STATES = {
     IDLE = "IDLE",
     EXECUTING = "EXECUTING",
@@ -43,8 +47,8 @@ function M:parse_command(text)
         table.insert(lines, line)
     end
 
-    local start_pat = "^%s*|+%s*COMMAND%s*|+%s*\\*$"
-    local end_pat   = "^%s*|+%s*END_COMMAND%s*|+%s*\\*$"
+    local start_pat = M.START_MARKER_PAT or "^%s*|+%s*COMMAND%s*|+%s*\\*$"
+    local end_pat   = M.END_MARKER_PAT   or "^%s*|+%s*END_COMMAND%s*|+%s*\\*$"
 
     local start_idx = nil
     local end_idx = nil
@@ -244,7 +248,16 @@ function M:process_turn(response_text)
     if self.state == M.STATES.COMPLETED then
         return { type = "COMPLETED", message = "Task already marked as complete." }
     end
-
+    -- [SYNTAX-GUARD] reject non-native tool calls before parsing/dispatch
+    local g = syntax.guard(self.ctx, self.agent_name, response_text)
+    if g then
+        if g.type == "ERROR" then
+            self.state = M.STATES.ERROR
+            return { type = "ERROR", message = g.message }
+        end
+        self.state = M.STATES.IDLE
+        return { type = "RETRY", message = g.message, syntax = true }
+    end
     local cmd, parse_err = self:parse_command(response_text)
 
     -- 1. Если команды нет -> это просто разговор/анализ
@@ -291,9 +304,13 @@ function M:process_turn(response_text)
     return { type = "EXECUTED", tool = tool_name, output = res.output, signal = res.signal }
 end
 
+function M:check_tool_syntax(text)
+  return syntax.scan(text, {})
+end
+
 function M:reset()
-    self.state = M.STATES.IDLE
-    self.retry_count = 0
+  self.state = M.STATES.IDLE
+  self.retry_count = 0
 end
 
 return M

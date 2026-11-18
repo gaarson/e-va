@@ -269,9 +269,46 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
     return result
 end
 -- Clear manifest cache (call when tools change)
+-- Clear manifest cache (call when tools change)
 function M.clear_manifest_cache()
-    M._manifest_cache = {}
-    M._manifest_cache_key = nil
+M._manifest_cache = {}
+M._manifest_cache_key = nil
 end
+
+--- Corrective syntax instruction, re-injected when a model emits non-native tool calls.
+-- @param agent_cfg table agent config (allowed_tools / multi_stage_tools)
+-- @param tool_name string|nil tool the model tried to call
+-- @param full boolean also append the complete tool manifest
+function M.get_command_syntax_reminder(agent_cfg, tool_name, full)
+agent_cfg = agent_cfg or {}
+local out = {
+"### REQUIRED COMMAND SYNTAX",
+"||| COMMAND |||",
+"tool_name:arguments",
+"||| END_COMMAND |||",
+"",
+"RULES:",
+"- Markers on their OWN lines. NOTHING after ||| END_COMMAND |||.",
+"- Exactly ONE command per reply.",
+"- NO <tool_call>, NO <function=...>, NO JSON function-calling, NO code fences around the block.",
+"- Arguments start right after the first ':' and are passed verbatim to the tool.",
+}
+local tool = tool_name and M.tools[tool_name]
+if tool then
+out[#out + 1] = ""
+out[#out + 1] = M.get_detailed_tool_info(tool_name, agent_cfg)
+if not is_tool_allowed(agent_cfg, tool_name) then
+out[#out + 1] = string.format(
+"NOTE: '%s' is NOT in your allowed_tools. Pick an allowed tool instead.", tool_name)
+end
+end
+if full or not tool then
+out[#out + 1] = ""
+out[#out + 1] = M.generate_tool_manifest(agent_cfg.allowed_tools, agent_cfg)
+end
+return table.concat(out, "\n")
+end
+
 M.is_tool_allowed = is_tool_allowed
+
 return M

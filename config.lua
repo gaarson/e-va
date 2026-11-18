@@ -95,8 +95,11 @@ function M.get()
         },
         command_flow = {
             max_retries = 3,
+            tool_syntax_guard = true,
+            max_syntax_retries = 3,
+            syntax_reinject_manifest = false,      -- true = full manifest even on 1st attempt
+            syntax_guard_ignore_code_fences = true,-- ignore ```lua/```text examples in prose
             auto_squash_on_mutation = true,
-            continuation_prompt = "check maybe you stuck or what maybe command invalid, dont forget optimize context sometime",
             -- Commands exempt from dedup. Patterns ending with '*' are treated as prefix wildcards
             -- (e.g., "mcp_browser_*" exempts all mcp_browser_* variants like mcp_browser_go_to, mcp_browser_click, etc.)
             -- "shell*" exempts all shell:* commands (shell:ls, shell:npm run build, etc.)
@@ -295,7 +298,6 @@ function M.get()
               "explore_tree",
               "shell",
               "delegate_plan",
-              "task_complete",
               "outline",
               "pin",
               "unpin",

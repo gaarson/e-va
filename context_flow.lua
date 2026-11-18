@@ -68,6 +68,7 @@ function M.new(flow_config, full_config)
     self.executed_commands = {}
     self.ms_executed = {}
     self.circuit_breaker_state = {} -- [MSV3:cb-snapshot]
+    self.syntax_retries = {}        -- [SYNTAX-GUARD] per-agent non-native syntax streak
     return self
 end
 
