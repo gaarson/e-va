@@ -1,7 +1,18 @@
 local status_server = require("status_server")
 local ui = require("ui")
 local strings = require("utils.strings")
+local command_parser = require("ui.command_parser")
 local M = {}
+--- Classifies user input into a pipeline action. Pure function, no side effects.
+-- Returns a table with .action field (and optionally .target_idx, .message).
+-- Actions: ABORT_DIRECT, NEXT_STAGE, PREV_STAGE, SWITCH_STAGE, STATUS, HELP,
+--          MESSAGES, ABORT, SKIP, ERROR, MESSAGE
+function M.classify_input(user_input, config)
+    if not user_input or strings.trim(user_input) == "" or strings.trim(user_input) == "/exit" then
+        return { action = "ABORT_DIRECT" }
+    end
+    return command_parser.parse(user_input, config)
+end
 --- Executes the pipeline: iterates through stages, handles interactive/parallel/sequential modes,
 --- handoff logic, and loop-back mechanism.
 -- @param ctx: ContextFlow instance
@@ -71,12 +82,11 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                 ui.pipeline_ui.start_hitl_session(target_agent)
                 while true do
                     local user_input = ui.pipeline_ui.get_user_input(target_agent)
-                    if not user_input or strings.trim(user_input) == "" or strings.trim(user_input) == "/exit" then
+                    local cmd = M.classify_input(user_input, config)
+                    if cmd.action == "ABORT_DIRECT" then
                         ui.print_error("User aborted the execution.")
                         os.exit(0)
                     end
-                    -- Handle control commands via centralized parser
-                    local cmd = ui.pipeline_ui.parse_command(user_input, config)
                     if cmd.action == "NEXT_STAGE" then
                         ui.print_success(cmd.message)
                         stage_complete = true

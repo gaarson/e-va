@@ -10,6 +10,17 @@ local M = {}
 local function utf8_safe_truncate(s, max_len)
   return utils.utf8_safe_truncate(s, max_len) -- [MSV4:utf8-truncate]
 end
+--- Compute initial_payload for a multi-stage episode entry.
+-- Pure function: no side effects, no external state.
+-- @param profile: resolved tool profile (may have .read_only, .policy.max_steps)
+-- @param has_payload: boolean, whether the command carried a payload
+-- @param payload_body: string, the raw payload text (nil if no payload)
+-- @return string|nil: "" for bare episode entry, payload_body if present, nil otherwise
+function M.compute_initial_payload(profile, has_payload, payload_body)
+  return (has_payload and payload_body)
+      or ((profile.read_only or ((profile.policy or {}).max_steps or 1) > 1) and "")
+      or nil
+end
 local function default_has_payload(args)
   return utils.trim(args or "") ~= ""
 end
@@ -256,9 +267,7 @@ function M.route(content, agent_name, agent_cfg, ctx, config, deps, turn)
         table.sort(list)
         return list
       end)(),
-      initial_payload = (has_payload and payload_body)
-          or ((profile.read_only or ((profile.policy or {}).max_steps or 1) > 1) and "")
-          or nil, -- [MSV5:mixed-bare]
+      initial_payload = M.compute_initial_payload(profile, has_payload, payload_body), -- [MSV5:mixed-bare]
     },
   }
 end

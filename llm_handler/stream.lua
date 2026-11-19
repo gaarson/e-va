@@ -23,37 +23,50 @@ function M.process_stream(stream, profile, provider, on_token_cb)
     local in_reasoning_ui = false
     local function process_data_line(json_str)
         local ok, part = pcall(json.decode, json, json_str)
-        if ok and part then
+        if not ok then
+            logger.warn("[STREAM] SSE decode failed: " .. tostring(part)
+                .. " | raw: " .. json_str:sub(1, 300))
+        elseif part then
             last_part = part
             -- [MSV5:sticky-fields] usage-only final chunk must not erase finish_reason
             if part.usage then last_usage = part.usage end
             local ch = part.choices and part.choices[1]
             if ch and ch.finish_reason then last_finish = ch.finish_reason end
         end
-        local c_text, c_reason = provider.extract_stream(json_str)
+        local ok2, c_text, c_reason = pcall(provider.extract_stream, json_str)
+        if not ok2 then
+            logger.error("[STREAM] extract_stream crashed: " .. tostring(c_text)
+                .. " | raw: " .. json_str:sub(1, 300))
+            return  -- don't kill the whole stream because of one bad chunk
+        end
+        -- Safe wrapper for on_token_cb: a UI-layer error must not abort the stream
+        local function safe_emit(s)
+            if on_token_cb then
+                local cb_ok, cb_err = pcall(on_token_cb, s)
+                if not cb_ok then
+                    logger.error("[STREAM] on_token_cb error: " .. tostring(cb_err))
+                end
+            end
+        end
         -- Reasoning: store separately, show in UI with <thinking> tags but NOT in content
         if c_reason and c_reason ~= "" then
             table.insert(reason_parts, c_reason)
-            if on_token_cb then
-                if not in_reasoning_ui then
-                    in_reasoning_ui = true
-                    on_token_cb("\n<thinking>\n" .. c_reason)
-                else
-                    on_token_cb(c_reason)
-                end
+            if not in_reasoning_ui then
+                in_reasoning_ui = true
+                safe_emit("\n<thinking>\n" .. c_reason)
+            else
+                safe_emit(c_reason)
             end
         end
         -- Text: this is what goes into content/history (clean, no tags)
         if c_text and c_text ~= "" then
             table.insert(content_parts, c_text)
             table.insert(text_parts, c_text)
-            if on_token_cb then
-                if in_reasoning_ui then
-                    in_reasoning_ui = false
-                    on_token_cb("</thinking>\n\n" .. c_text)
-                else
-                    on_token_cb(c_text)
-                end
+            if in_reasoning_ui then
+                in_reasoning_ui = false
+                safe_emit("</thinking>\n\n" .. c_text)
+            else
+                safe_emit(c_text)
             end
         end
     end
