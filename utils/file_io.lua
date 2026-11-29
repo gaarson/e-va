@@ -38,8 +38,10 @@ function M.read_file_range(full_path)
         local head_size = 512 * 1024
         local tail_size = 10 * 1024
         local head = f:read(head_size)
+        if not head then f:close() return nil, "IO Error: cannot read file" end
         f:seek("end", -tail_size)
         local tail = f:read(tail_size)
+        if not tail then f:close() return nil, "IO Error: cannot read file" end
         content = head .. "\n\n...[SNIPPED " .. (size - head_size - tail_size) .. " BYTES]...\n\n" .. tail
     else
         content = f:read("*a")

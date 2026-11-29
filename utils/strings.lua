@@ -9,6 +9,7 @@ function M.normalize_path(root, raw_path)
     p = p:gsub("^path%s*[:=]%s*", ""):gsub("^file%s*[:=]%s*", ""):gsub("['\"]", "")
     p = M.trim(p)
     p = p:gsub("^%./", "")
+    if p == "." then return "" end
     local escaped_root = root:gsub("([%^%$%(%)%%%.%[%]%*%+%-%?])", "%%%1")
     if p:find("^" .. escaped_root) then
         p = p:sub(#root + 2)
