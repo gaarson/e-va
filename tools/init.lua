@@ -68,7 +68,7 @@ local function init(provided_config)
                         tool.description or "MCP sub-command",
                         usage_doc,
                         function(args_string, ctx, agent_name)
-                            local res = mcp.execute_tool(proc, tool.name, args_string, ctx)
+                            local res = mcp.execute_tool(proc, tool.name, args_string, ctx, srv_name)
                             -- [MSV6:image-ownership] lanes own queueing: direct lane = command_flow, MS lane = runner.
                             -- Wrapper only RETURNS res.images; queueing here caused double-insertion in MS episodes.
                             if res and res.output then
@@ -96,7 +96,7 @@ local function init(provided_config)
                             local obs_tool, obs_args = obs_cfg.tool, obs_cfg.args or "{}"
                             child_manifest.ms = child_manifest.ms or {}
                             child_manifest.ms.observe = function(octx, result)
-                              local ok2, ores = pcall(mcp.execute_tool, proc, obs_tool, obs_args, octx)
+                              local ok2, ores = pcall(mcp.execute_tool, proc, obs_tool, obs_args, octx, srv_name)
                               if not ok2 or type(ores) ~= "table" then return nil end
                               return { text = ores.output or "", images = ores.images }
                             end

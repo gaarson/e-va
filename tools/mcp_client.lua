@@ -4,6 +4,8 @@ local json = require("cjson.safe")
 local ipc = require("ipc_mcp") 
 local utils = require("utils")
 local logger = require("logger")
+local encoding = require("utils.encoding")
+local strings = require("utils.strings")
 
 local msg_id = 0
 
@@ -88,7 +90,7 @@ function M.discover_tools(proc)
     return res.result.tools
 end
 
-function M.execute_tool(proc, tool_name, json_args_string, ctx)
+function M.execute_tool(proc, tool_name, json_args_string, ctx, server_name)
     local args_table = {}
     if json_args_string and utils.trim(json_args_string) ~= "" then
         local decoded, err = json.decode(json_args_string)
@@ -146,7 +148,53 @@ function M.execute_tool(proc, tool_name, json_args_string, ctx)
         end
     end
 
-    -- [MSV2:mcp-images] images are injected by the caller (tools/init.lua wrapper), not here
+    -- [MSV2:mcp-images] Write images to PICTURES_DIR for the load_images() pipeline
+    if #images_found > 0 then
+        local pictures_dir = nil
+        if ctx and ctx.config and ctx.config.PROJECT_ROOT and ctx.config.PICTURES_DIR then
+            pictures_dir = ctx.config.PROJECT_ROOT .. '/' .. ctx.config.PICTURES_DIR
+        end
+        if pictures_dir then
+            os.execute('mkdir -p ' .. strings.shell_quote(pictures_dir))
+            -- Prefix: use server name if available, otherwise generic "mcp"
+            local prefix = server_name and (server_name .. '_mcp') or 'mcp'
+            -- Delete stale files for this server to prevent accumulation
+            local exts = {"png", "jpg", "jpeg", "gif", "webp", "bmp"}
+            for _, ext in ipairs(exts) do
+                os.execute('find ' .. strings.shell_quote(pictures_dir) .. ' -maxdepth 1 -type f -name "' .. prefix .. '*.' .. ext .. '" -delete')
+            end
+            -- Determine extension from MIME type
+            local mime_ext_map = {
+                ["image/png"] = "png",
+                ["image/jpeg"] = "jpg",
+                ["image/gif"] = "gif",
+                ["image/webp"] = "webp",
+                ["image/bmp"] = "bmp",
+            }
+            local n_written = 0
+            for i, img in ipairs(images_found) do
+                local ext = mime_ext_map[img.mime_type] or "png"
+                local filename
+                if #images_found == 1 then
+                    filename = prefix .. '.' .. ext
+                else
+                    filename = prefix .. '_' .. tostring(i) .. '.' .. ext
+                end
+                local full_path = pictures_dir .. '/' .. filename
+                local raw = encoding.base64_decode(img.base64_data)
+                local f = io.open(full_path, 'wb')
+                if f then
+                    f:write(raw)
+                    f:close()
+                    n_written = n_written + 1
+                else
+                    logger.warn('[MCP IMAGE] Failed to write: ' .. full_path)
+                end
+            end
+            images_found = nil
+            logger.info('[MCP IMAGE] Wrote ' .. n_written .. ' image(s) to ' .. pictures_dir)
+        end
+    end
     return { output = output, signal = nil, images = images_found }
 end
 -- [MSV2:mcp-manifest] derive episode policy from MCP schema + annotations
