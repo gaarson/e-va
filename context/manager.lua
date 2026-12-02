@@ -62,8 +62,9 @@ local function _dedup_file_contexts(ctx, agent_name)
     end
 
     -- Remove stale file_context blocks from older messages
+    -- Index 1 is the task definition message; never mutate it.
     local removed = 0
-    for i = 1, #history do
+    for i = 2, #history do
         local msg = history[i]
         if msg and msg.content and #msg.content > 100 then
             local original = msg.content
