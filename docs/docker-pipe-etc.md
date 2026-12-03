@@ -1,5 +1,5 @@
 # E-VA Agent — Docker, Pipe Mode & Architecture Reference
-> **Version:** 2.0 | **Last Updated:** 2025-07-14
+> **Version:** 2.1 | **Last Updated:** 2025-07-15
 > **Scope:** Docker infrastructure, pipe mode protocol, HTTP status server, configuration reference, custom agents.
 ---
 ## 1. ARCHITECTURE OVERVIEW
@@ -65,7 +65,7 @@ FROM debian:unstable-slim
 ├── STOPSIGNAL SIGQUIT
 ├── Install: tini, gosu, git, curl, lua5.4, gcc, make, luarocks,
 │            ripgrep, ffmpeg, imagemagick, libssl-dev, libcrypt-dev
-├── Lua modules (~25): luasocket, luafilesystem, luajson, lpeg, cqueues,
+├── Lua modules (~25): luasocket, luafilesystem, lpeg, cqueues,
 │   dkjson, lua-cjson, penlight, say, luaposix, luaossl, http, fifo,
 │   mediator_lua, basexx, binaryheap, busted, compat53, datafile,
 │   inspect, json-lua, lpeg_patterns, lua-term, lua_cliargs, luacov,
@@ -73,7 +73,7 @@ FROM debian:unstable-slim
 ├── COPY . /opt/e-va && WORKDIR /opt/e-va
 ├── RUN make (compiles C extensions: cage, ipc_mcp.so)
 ├── ENV AGENT_HOME=/opt/e-va, PROJECT_ROOT=/workspace, EVA_STATUS_PORT=8080
-├── Create: agentuser (UID 1000), /workspace dir
+├── Create: agentuser (system-assigned UID, typically 1000), /workspace dir
 ├── COPY docker/init.sh → /opt/e-va/init.sh
 ├── ENTRYPOINT ["/usr/bin/tini", "--", "/opt/e-va/init.sh"]
 └── CMD ["--pipe", "."]
@@ -134,12 +134,30 @@ services:
 ```bash
 # docker/init.sh flow:
 1. Set AGENT_HOME=/opt/e-va, WORKSPACE=/workspace
-2. Detect enabled modules from .e-va-conf/modules/ directory
-3. Fix workspace ownership (chown agentuser)
-4. Drop privileges via gosu → agentuser
-5. exec e-va "$@"
+2. Log environment to stderr (EVA_MODULE_DESKTOP, EVA_MODULE_BROWSER)
+3. Fix workspace ownership (chown agentuser), create .e-va-conf dir
+4. CAPTURE STDIN: if stdin is not a TTY, read ALL of it into /tmp/eva_stdin
+   (this means pipe mode receives buffered input, not a live stream)
+5. Source .env file from $AGENT_HOME/.env if present
+6. Start optional modules based on ENV VARS:
+   - EVA_MODULE_DESKTOP=1 → Wayland (cage) + VNC (wayvnc on 5900)
+   - EVA_MODULE_BROWSER=1 → Chrome (headless or Wayland, CDP on 9222)
+7. Drop privileges via gosu → agentuser
+8. exec e-va "$@" < /tmp/eva_stdin (if stdin was captured)
 ```
+> **⚠️ Stdin Capture:** The init script buffers ALL stdin into a file before launching the agent.
+> This means `docker run -i` with piped input delivers the entire payload at once.
+> True interactive pipe (line-by-line) is NOT supported through `docker run -i`.
+> For interactive sessions, use `docker exec -it eva-sandbox` after container start.
 **Legacy init:** Root `init.sh` (uses `chromeuser`, `su`, `timeout 5 cat`). NOT used in Docker builds. Kept for local development only.
+
+> **📍 Where to place `.e-va-conf` in Docker:**
+> The agent resolves config from `$PROJECT_ROOT/.e-va-conf/` which is `/workspace/.e-va-conf/` in Docker.
+> Mount your project (containing `.e-va-conf/`) into `/workspace`:
+> ```bash
+> docker run -v /path/to/your/project:/workspace e-va-base
+> ```
+> The agent code itself lives in `/opt/e-va` (read-only for agentuser). Your working code goes in `/workspace`.
 ### 2.6 .dockerignore
 Excludes: `logs/`, `spec/`, `examples/`, `.git/`, `.e-va-conf/`, `lua_modules/`, `.env`, `.env.local`, `*.key`, `*.pem`, `secrets/`, build artifacts.
 ---
@@ -173,6 +191,11 @@ Pipe mode is a **blocking stdin loop** (not a formal state machine). Each input 
 └─────────────────────────────────────────────────────────────┘
 ```
 **Key behavior:** Each input triggers `setup_and_run_task()` which resets context, builds initial state (file tree, README, docs), and runs the full pipeline. The agent auto-loops internally (executing tools) until it emits `PIPELINE_NEXT_STAGE` or exhausts turns, then returns control to the stdin loop.
+
+**Automatic conversions on `--pipe` activation** (in `agent/init.lua`):
+- All pipeline stages with `mode = "interactive"` are **automatically converted to `mode = "pipe"`** — the agent will never wait for user input between turns.
+- Shell security mode is set to `PIPELINE_SETTINGS.SHELL_SECURITY` (default: `"auto_approve"`) — all shell commands execute without confirmation prompts.
+- Status server is updated to reflect pipe mode state.
 ### 3.3 I/O Markers
 | Marker | Direction | Purpose |
 |--------|-----------|---------|
@@ -189,7 +212,7 @@ Pipe mode is a **blocking stdin loop** (not a formal state machine). Each input 
 | `/status` | Print pipe mode status (static message in pipe mode; full turn/stage info in interactive mode) |
 | `/messages` | Dump conversation history |
 | `/help` | Show available commands |
-| `/discard` | Discard partial output and retry |
+| `/discard` | ⚠️ **Not functional in pipe mode.** Falls through to the generic handler and is submitted as a plain text task instruction. Only meaningful in interactive mode. |
 | `/exit` or `/quit` | Terminate pipe mode |
 > **Note:** In pipe mode, `/go`, `/back`, and `/mode` are recognized but produce a warning: "Not available in pipe mode." They are functional only in interactive (HITL) pipeline sessions.
 ### 3.5 Multi-line Input Protocol
@@ -207,7 +230,7 @@ All lines between `=== MULTI-LINE START ===` and `=== MULTI-LINE END ===` are jo
 - `/abort` command
 All trigger graceful shutdown: `=== PIPE MODE EXIT ===` → state cleanup → process exit.
 ### 3.7 Signal Handling
-- `_signal_handler` in `agent/init.lua` is **dead code** (never registered — pure Lua cannot catch signals without a C helper).
+- `_signal_handler` in `agent/init.lua` is defined but **never invoked** (pure Lua cannot register signal handlers without a C helper). It exists as documentation of intent.
 - Actual SIGINT handling is done by `patcher_core.setup_sigint()` which sets a flag checked between turns.
 - Docker uses `STOPSIGNAL SIGQUIT` → tini forwards to child → clean Lua shutdown.
 - On any exit path (including crash), `os.exit` is overridden in `agent/init.lua` to flush JSON logs, stop the status server, and print a crash report.
@@ -279,7 +302,7 @@ The container reaches the host LLM server via `LLM_BASE_URL` env var (default: `
 2. .e-va-conf/config.lua (project-specific, overrides base)
 3. Environment variables (highest priority for specific keys)
 ```
-Merge is **deep** (recursive) via `utils.deep_merge()` — you can override individual fields of any nested table without replacing the entire structure. `.e-va-conf/config.lua` must export `function M.get() → table`.
+Merge is **deep** (recursive) via `utils.deep_merge()` — you can override individual fields of any nested table without replacing the entire structure. `.e-va-conf/config.lua` must return a table — either directly (`return { ... }`) or via a module with a `get()` function (`local M = {}; function M.get() return { ... } end; return M`).
 After merge, environment variables (`LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`) are applied as **highest-priority overrides** to all agents and `AGENT_DEFAULTS`.
 ### 5.2 LIMITS
 | Parameter | Value | Description |
@@ -440,6 +463,8 @@ The base `config.lua` ships with three default agents: **ANALYZER**, **ARCHITECT
 | ANALYZER | Code analysis & planning | true | read_file, search, explore_tree, shell, delegate_plan, task_complete, outline, pin, unpin, optimize_context |
 | ARCHITECT | Architecture & delegation | true | same as ANALYZER |
 | CODER | Implementation | false | search, explore_tree, outline, pin, unpin, optimize_context, delegate_plan, patch, create_file, read_file, shell, read_chunk, task_complete |
+
+> **Note:** In the base config, CODER has `use_selective_multi_stage = false` and `multi_stage_tools = {}` — meaning NO tools are multi-stage by default. To enable multi-stage for `patch`/`create_file`, override in your `.e-va-conf/config.lua`.
 **Default pipeline:** `REVIEW_AND_CHAT` (ARCHITECT, interactive) → `IMPLEMENTATION` (CODER, interactive)
 ### 6.2 Agent Definition Schema
 ```lua
@@ -640,6 +665,7 @@ docker build -f docker/Dockerfile.base -t e-va-base .
 # Run with compose (from docker/ directory)
 cd docker && docker compose -f docker-compose.sandbox.yml up
 # Run directly (pipe mode, default CMD)
+# NOTE: stdin is fully buffered by init.sh — the entire input is delivered at once.
 echo "Your task here" | docker run --rm -i 
   -v $(pwd)/.env:/opt/e-va/.env:ro 
   -e LLM_BASE_URL=http://host.docker.internal:8000/v1/chat/completions 
@@ -657,11 +683,12 @@ curl http://localhost:8080/status
 ### 8.3 Project Structure (Relevant)
 ```
 project-root/
-├── .e-va-conf/           # Project-specific config (in .dockerignore; mounted via compose volume)
+├── .e-va-conf/           # Project-specific config (in .dockerignore; must be mounted into /workspace)
 │   ├── config.lua        # Agent definitions, pipeline, overrides
-│   ├── prompts/          # System prompt files
+│   ├── prompts/          # System prompt files (architect.md, coder.md, etc.)
 │   ├── tools/            # Custom tool definitions
-│   └── modules/          # Enabled module flags
+│   ├── pictures/         # Screenshots/images (auto-created by agent)
+│   └── .state.json       # Session state (auto-created, used for crash recovery)
 ├── docker/
 │   ├── Dockerfile.base   # Main image
 │   ├── Dockerfile.test   # Test image
