@@ -175,6 +175,116 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                     end
                     io.write("\n")
                 end
+            elseif stage.mode == "pipe" then
+                -- [PIPE-MODE] Autonomous start + interactive pause.
+                -- Phase 1: Agent runs autonomously (AUTO_LOOP).
+                -- Phase 2: Interactive pause — user controls stage transitions.
+                local target_agent = "ARCHITECT"
+                last_active_agent = target_agent
+                if type(stage.agent) == "string" then target_agent = stage.agent
+                elseif type(stage.agents) == "table" and type(stage.agents[1]) == "string" then target_agent = stage.agents[1]
+                elseif type(stage.agents) == "string" then target_agent = stage.agents end
+                logger.info(string.format("[PIPE MODE] Executing agent: %s", target_agent))
+                -- PHASE 1: Autonomous execution
+                local sig = run_agent_turn_fn(target_agent, config.AGENTS[target_agent], turn, ctx, config, save_state)
+                local auto_loop_count = 0
+                local MAX_AUTO_LOOP = 420
+                while sig == "AUTO_LOOP" and auto_loop_count < MAX_AUTO_LOOP do
+                    auto_loop_count = auto_loop_count + 1
+                    turn = turn + 1
+                    logger.info(string.format("[PIPE AUTO-LOOP %d/%d] Agent '%s' continuing...", auto_loop_count, MAX_AUTO_LOOP, target_agent))
+                    if auto_loop_count % 10 == 0 then
+                        ui.printer.auto_loop_message(auto_loop_count, target_agent)
+                    end
+                    sig = run_agent_turn_fn(target_agent, config.AGENTS[target_agent], turn, ctx, config, save_state)
+                end
+                if auto_loop_count >= MAX_AUTO_LOOP then
+                    logger.warn(string.format("[PIPE] Auto-loop limit (%d) reached for agent '%s'.", MAX_AUTO_LOOP, target_agent))
+                end
+                -- Handle fatal errors from Phase 1
+                if sig == "ERROR" then
+                    logger.error(string.format("[PIPE] Agent '%s' returned ERROR.", target_agent))
+                    if config.PIPELINE_SETTINGS and config.PIPELINE_SETTINGS.ABORT_ON_FATAL then
+                        status_server.update_status({state="aborted"})
+                        ui.print_fatal_block({ Error = "Pipe agent error", Agent = target_agent, Turn = tostring(turn) })
+                        os.exit(1)
+                    end
+                end
+                -- PHASE 2: Interactive pause
+                ui.printer.banner("[PIPE PAUSE]", ui.colors.cyan)
+                ui.printer.line(string.format("Agent '%s' finished. Type /go to proceed, or send a message to continue.", target_agent))
+                ui.pipeline_ui.start_hitl_session(target_agent)
+                while not stage_complete do
+                    local user_input = ui.pipeline_ui.get_user_input(target_agent)
+                    local cmd = M.classify_input(user_input, config)
+                    if cmd.action == "ABORT_DIRECT" then
+                        ui.print_error("User aborted the execution.")
+                        os.exit(0)
+                    elseif cmd.action == "NEXT_STAGE" then
+                        ui.print_success(cmd.message)
+                        stage_complete = true
+                        break
+                    elseif cmd.action == "PREV_STAGE" then
+                        if current_stage_idx > 1 then
+                            ui.print_success(cmd.message)
+                            current_stage_idx = current_stage_idx - 1
+                            transition_type = "backward"
+                            stage_complete = true
+                            break
+                        else
+                            ui.print_warning("Cannot go back further.")
+                        end
+                    elseif cmd.action == "SWITCH_STAGE" then
+                        ui.print_success(cmd.message)
+                        current_stage_idx = cmd.target_idx
+                        transition_type = "switch"
+                        stage_complete = true
+                        break
+                    elseif cmd.action == "STATUS" then
+                        local status_info = string.format("Turn: %d | Stage: %d/%d (%s) | Agent: %s",
+                            turn, current_stage_idx, #config.PIPELINE,
+                            tostring(stage.stage), last_active_agent or "none")
+                        ui.printer.banner("[STATUS]", ui.colors.blue)
+                        ui.printer.line("  " .. status_info)
+                        ui.printer.line("")
+                    elseif cmd.action == "HELP" then
+                        ui.pipeline_ui.print_help()
+                    elseif cmd.action == "MESSAGES" then
+                        logger.log_final_dump(ctx, turn, target_agent, config.AGENTS[target_agent])
+                    elseif cmd.action == "ABORT" then
+                        ui.print_error(cmd.message or "User aborted the execution.")
+                        os.exit(0)
+                    elseif cmd.action == "SKIP" then
+                        -- Empty input: just continue waiting
+                    elseif cmd.action == "ERROR" then
+                        ui.print_error(cmd.message)
+                    elseif cmd.action == "MESSAGE" and strings.trim(user_input) ~= "" then
+                        -- Send message to agent, trigger new autonomous round
+                        ctx:add_message(target_agent, "user", user_input)
+                        local new_sig = run_agent_turn_fn(target_agent, config.AGENTS[target_agent], turn, ctx, config, save_state)
+                        local new_auto_loop = 0
+                        while new_sig == "AUTO_LOOP" and new_auto_loop < MAX_AUTO_LOOP do
+                            new_auto_loop = new_auto_loop + 1
+                            turn = turn + 1
+                            logger.info(string.format("[PIPE AUTO-LOOP %d/%d] Agent '%s' continuing...", new_auto_loop, MAX_AUTO_LOOP, target_agent))
+                            if new_auto_loop % 10 == 0 then
+                                ui.printer.auto_loop_message(new_auto_loop, target_agent)
+                            end
+                            new_sig = run_agent_turn_fn(target_agent, config.AGENTS[target_agent], turn, ctx, config, save_state)
+                        end
+                        if new_sig == "ERROR" then
+                            logger.error(string.format("[PIPE] Agent '%s' returned ERROR after user message.", target_agent))
+                            if config.PIPELINE_SETTINGS and config.PIPELINE_SETTINGS.ABORT_ON_FATAL then
+                                status_server.update_status({state="aborted"})
+                                ui.print_fatal_block({ Error = "Pipe agent error", Agent = target_agent, Turn = tostring(turn) })
+                                os.exit(1)
+                            end
+                        end
+                        -- Return to pause loop (show banner again)
+                        ui.printer.line(string.format("[PIPE PAUSE] Agent '%s' finished. Type /go to proceed, or send a message to continue.", target_agent))
+                    end
+                    io.write("\n")
+                end
             elseif stage.mode == "parallel" then
                 -- [MSV4:parallel-fix] coroutines are synchronous here; correct done-accounting, no double decrement
                 local threads = {}

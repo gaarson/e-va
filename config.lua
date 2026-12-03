@@ -130,7 +130,8 @@ function M.get()
     cfg.PIPELINE_SETTINGS = {
         MAX_TURNS = 420,
         ABORT_ON_FATAL = true,
-        CONTEXT_INJECTION_MODE = "separate_message" -- "separate_message" or "append_to_last_user"
+        CONTEXT_INJECTION_MODE = "separate_message", -- "separate_message" or "append_to_last_user"
+        SHELL_SECURITY = "auto_approve",  -- "auto_approve" | "prompt" | "auto_deny"
     }
 
     cfg.HANDOFF = {

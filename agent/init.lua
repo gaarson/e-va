@@ -98,13 +98,16 @@ if parsed.is_debug then
 end
 -- 6. Handle Pipe Mode (Must be before session restoration)
 if parsed.is_pipe then
-    -- [MSV4:pipe-sequential] interactive stages would consume stdin; force sequential in pipe mode
+    -- [MSV4:pipe-mode] interactive stages would consume stdin; convert to pipe mode
     for _, s in ipairs(config.PIPELINE or {}) do
         if s.mode == "interactive" then
-            logger.warn("[PIPE] Converting interactive stage '" .. tostring(s.stage) .. "' to sequential (pipe mode).")
-            s.mode = "sequential"
+            logger.info("[PIPE] Converting interactive stage '" .. tostring(s.stage) .. "' to pipe mode.")
+            s.mode = "pipe"
         end
     end
+    local sec_mode = (config.PIPELINE_SETTINGS and config.PIPELINE_SETTINGS.SHELL_SECURITY) or "auto_approve"
+    require("ui.security_prompt").set_non_tty_mode(sec_mode)
+    logger.info("[PIPE] Shell security mode: " .. sec_mode)
     status_server.update_status({agent_name="PIPE", current_turn=0, current_stage="pipe_mode", stage_index=0, total_stages=0, state="running"})
     task_module.run_pipe_mode(ctx, config, utils, logger, pipeline_module.execute_pipeline, turn_module.run_agent_turn, STATE_FILE)
     status_server.update_status({state="idle"})
