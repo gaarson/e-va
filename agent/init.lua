@@ -19,6 +19,7 @@ local turn_module = require("agent.turn")
 local pipeline_module = require("agent.pipeline")
 local task_module = require("agent.task")
 local bootstrap_module = require("agent.bootstrap")
+local dispatch_module = require("agent.dispatch")
 
 local agent_home = os.getenv("AGENT_HOME") or "."
 local project_root = os.getenv("PROJECT_ROOT") or "."
@@ -116,7 +117,7 @@ end
 -- 7. Load Instruction from task.txt if not provided
 local instruction = parsed.instruction
 
-if not instruction then
+if not instruction and not (ctx.config.TASKS and #ctx.config.TASKS > 0) then
     local task_path = config.PROJECT_ROOT .. '/.e-va-conf/task.txt'
     local task_content = utils.read_file_range(task_path)
 
@@ -131,62 +132,23 @@ end
 local restored = state_mgr.restore_session(STATE_FILE, ctx, utils)
 
 
--- 8. Helper: resolve task instruction for batch tasks
-
-local function resolve_task_instruction(task, cfg, u, l)
-    local instr = task.instruction
-
-    if task.instruction_file then
-        local instr_path = cfg.PROJECT_ROOT .. "/.e-va-conf/" .. task.instruction_file
-        local file_content = u.read_file_range(instr_path)
-
-        if file_content then
-            instr = u.trim(file_content)
-            task.instruction = instr
-        else
-
-            l.error("IO_ERROR: Could not read instruction_file at " .. instr_path)
-            return nil, "Missing instruction_file mapping"
-        end
-
-    end
-
-    return instr, nil
-end
-
-
--- 9. Dispatch to correct mode
-
+-- 8. Dispatch to correct mode
 
 if not restored then
-    if parsed.is_bootstrap then
-        -- Bootstrap Mode
+    local tasks_count = config.TASKS and #config.TASKS or 0
+    local mode = dispatch_module.determine_mode({
+        instruction = instruction,
+        target_agent = parsed.target_agent,
+        is_bootstrap = parsed.is_bootstrap,
+        tasks_count = tasks_count,
+    })
+
+    if mode == "bootstrap" then
         bootstrap_module.run_bootstrap(config, ctx, logger, pipeline_module.execute_pipeline, turn_module.run_agent_turn, STATE_FILE)
-    elseif instruction or parsed.target_agent then
-        -- Single Task Mode
+    elseif mode == "single_task" then
         task_module.setup_and_run_task(parsed.start_file, instruction, nil, ctx, config, utils, logger, pipeline_module.execute_pipeline, turn_module.run_agent_turn, STATE_FILE)
-    elseif ctx.config.TASKS and #ctx.config.TASKS > 0 then
-        -- Batch Task Mode
-        logger.info(string.format("Batch processing initiated. Found %d tasks.", #ctx.config.TASKS))
-        for i, task in ipairs(ctx.config.TASKS) do
-            local instr, err = resolve_task_instruction(task, config, utils, logger)
-            if err then
-                logger.error(err)
-                instr = "FATAL_MISSING_FILE"
-            end
-            ui.progress.batch_task_header(i, #ctx.config.TASKS, task.file or "Global Context")
-            local status, e = pcall(function()
-                task_module.setup_and_run_task(task.file, instr, task.max_turns, ctx, config, utils, logger, pipeline_module.execute_pipeline, turn_module.run_agent_turn, STATE_FILE)
-            end)
-            if not status then
-                logger.error("Task failed fatally: " .. tostring(e))
-                if config.PIPELINE_SETTINGS and config.PIPELINE_SETTINGS.ABORT_ON_FATAL then
-                    ui.printer.line("\n[SYSTEM] Aborting batch execution due to fatal error in task " .. i)
-                    os.exit(1)
-                end
-            end
-            ui.printer.line(string.format("\n=== FINISHED TASK [%d/%d] ===", i, #ctx.config.TASKS))
-        end
+    elseif mode == "batch" then
+        dispatch_module.run_batch_tasks(ctx, config, utils, logger, ui, task_module, pipeline_module, turn_module, STATE_FILE)
     else
         ui.printer.line("Usage: eva [file] \"<instruction>\" OR define TASKS in .e-va-conf/config.lua")
         os.exit(1)
