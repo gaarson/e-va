@@ -31,9 +31,23 @@ end
 -- PROCESS TURN RESPONSE
 -- ============================================================================
 function M.process_turn_response(ctx, agent_name, raw_content, executor)
+    -- [SYNTAX-GUARD] Non-native tool syntax: the reply is discarded (never stored),
+    -- the model gets a fresh instruction rendered from tool_registry.
+    -- No dedup/CB accounting: this is a formatting error, not a tool failure.
+    local g = require("command_syntax").guard(ctx, agent_name, raw_content)
+    if g then
+        if g.type == "ERROR" then
+            manager.add_message(ctx, agent_name, "user", g.message, "engine")
+            return { type = "ERROR", message = g.message, syntax = true }
+        end
+        -- Message injection for RETRY is done by the caller (agent/turn.lua),
+        -- exactly like the existing validation-RETRY path. No duplicate injection here.
+        return { type = "RETRY", message = g.message, syntax = true }
+    end
     local cmd, parse_err = executor:parse_command(raw_content)
     -- 1. No command -> conversation
     if not cmd then
+        ctx.consecutive_recoveries = 0 -- [MSV4:recoveries-persist] conversation clears the streak
         manager.add_message(ctx, agent_name, "assistant", utils.trim(raw_content))
         return { type = "CONVERSATION", hint = parse_err }
     end
@@ -85,7 +99,7 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
             cmd,
             prev_output_section
         )
-        manager.add_message(ctx, agent_name, "user", dup_msg)
+        manager.add_message(ctx, agent_name, "user", dup_msg, "engine") -- [MSV4:msg-kind]
         return { type = "DUPLICATE", message = dup_msg }
     end
     -- 2.6. Circuit breaker check: block tools in cooldown
@@ -97,16 +111,36 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
             local cb_entry = ctx.circuit_breaker_state[tool_name_cb]
             if cb_entry and cb_entry.triggered_turn then
                 local cooldown_until = cb_entry.triggered_turn + cb_config.cooldown_turns
-                if ctx.current_turn and ctx.current_turn < cooldown_until then
+                if ctx.current_turn and ctx.current_turn >= cooldown_until then
+                    -- [MSV2:cb-decay] cooldown expired -> reset, no eternal loop
+                    cb_entry.failures = 0
+                    cb_entry.triggered_turn = nil
+                    ctx.circuit_breaker_state[tool_name_cb] = cb_entry
+                elseif ctx.current_turn and ctx.current_turn < cooldown_until then
                     local remaining = cooldown_until - ctx.current_turn
                     local cb_msg = string.format(
                         "[SYSTEM: CIRCUIT BREAKER] Tool '%s' is in cooldown due to repeated failures. " ..
                         "Please wait %d turn(s) before retrying this tool. Try a different approach or tool.",
                         tool_name_cb, remaining
                     )
-                    manager.add_message(ctx, agent_name, "user", cb_msg)
+                    manager.add_message(ctx, agent_name, "user", cb_msg, "engine") -- [MSV4:msg-kind]
                     return { type = "CIRCUIT_BREAKER", message = cb_msg }
                 end
+            end
+        end
+    end
+    -- [MSV5:hitl-parity] manifest HITL gate applies in the direct lane too (shell self-gates)
+    do
+        local tn = cmd:match("^([^:]+)")
+        local mf = tn and registry.get_manifest(tn)
+        local ms = mf and mf.ms
+        if ms and ms.policy and ms.policy.hitl_on_mutate and not ms.read_only and tn ~= "shell" then
+            local sp = require("ui.security_prompt")
+            local allowed, reason = sp.confirm(agent_name .. " wants to execute " .. tn, "n")
+            if not allowed then
+                local dmsg = string.format("\n[SYSTEM]: Operation DENIED by user. Reason: %s", tostring(reason))
+                manager.add_message(ctx, agent_name, "user", dmsg, "engine")
+                return { type = "EXECUTED", tool = tn, output = dmsg, signal = "DENIED" }
             end
         end
     end
@@ -137,25 +171,21 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
                 tool_name or "unknown", val_err))
         return { type = "ERROR", message = "Invalid tool response: " .. val_err }
     end
-    -- Save assistant response (trimmed if there was a command)
-    local hist_content = raw_content
-    if cmd:match("||| COMMAND |||") then
-        local idx = raw_content:find("||| COMMAND |||")
-        hist_content = raw_content:sub(1, idx - 1)
+    -- [MSV6:image-ownership] direct lane queues tool-produced images (MS runner does its own)
+    if res.images and ctx.add_image then
+        for _, img in ipairs(res.images) do ctx:add_image(img.base64_data, img.mime_type) end
     end
-    local trimmed_hist = utils.trim(hist_content)
+    -- Save full assistant response including the command block
+    local trimmed_hist = utils.trim(raw_content)
     if trimmed_hist ~= "" then
         manager.add_message(ctx, agent_name, "assistant", trimmed_hist)
-    end
-    -- If response was only a command, add system marker to preserve role alternation
-    if trimmed_hist == "" and cmd then
-        manager.add_message(ctx, agent_name, "assistant", "[SYSTEM: Executing command without additional reasoning]")
     end
     if ctx.flow_config.command_flow.auto_squash_on_mutation then
         manager.squash_last_mutation(ctx, agent_name)
     end
     -- Record this command as executed for dedup purposes
     manager.add_executed_command(ctx, cmd)
+    ctx.consecutive_recoveries = 0 -- [MSV4:recoveries-persist] success clears the invalid-command streak
     -- 3.5. Circuit breaker: track failures and successes
     if cb_config and cb_config.enabled and tool_name then
         local is_failure = false
@@ -177,22 +207,24 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
                         "It will be blocked for %d turns. Consider alternative approaches.",
                         tool_name, cb_entry.failures, cb_config.cooldown_turns
                     )
-                    manager.add_message(ctx, agent_name, "user", warn_msg)
+                    manager.add_message(ctx, agent_name, "user", warn_msg, "engine") -- [MSV4:msg-kind]
                 end
             else
                 ctx.circuit_breaker_state[tool_name] = cb_entry
             end
         else
-            -- Success: reset failure counter
-            cb_entry.failures = 0
-            cb_entry.triggered_turn = nil
-            ctx.circuit_breaker_state[tool_name] = cb_entry
+            -- Success: reset failure counter (DENIED is neutral: keep streak) [MSV4:denied-neutral]
+            if res.signal ~= "DENIED" then
+                cb_entry.failures = 0
+                cb_entry.triggered_turn = nil
+                ctx.circuit_breaker_state[tool_name] = cb_entry
+            end
         end
     end
     -- Add result to history as user/system
     if res.output then
         local sanitized_output = res.output
-        manager.add_message(ctx, agent_name, "user", sanitized_output)
+        manager.add_message(ctx, agent_name, "user", sanitized_output, "tool") -- [MSV4:msg-kind]
     end
     return { type = res.signal == "PIPELINE_NEXT_STAGE" and "COMPLETED" or "EXECUTED",
              tool = tool_name, output = res.output, signal = res.signal }

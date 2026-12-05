@@ -14,12 +14,18 @@ M.DEFAULT_CONFIG = {
         search_digest_enabled = true,
         max_recency_tokens = 4000,
         max_search_digest_tokens = 2000,
+        -- [MSV5:reasoning-echo] show the agent its own last reasoning (appended at prompt END => KV-safe)
+        reasoning_echo = { enabled = true, max_thoughts = 1, max_chars = 1500, max_turn_age = 3 },
     },
     command_flow = {
-        max_retries = 3,
-        auto_squash_on_mutation = true,
-        continuation_prompt = "ok",
-        dedup_exceptions = { "task_complete*", "delegate_plan*", "shell*", "mcp_browser_*", "search*", "read_file*", "read_chunk*" },
+      max_retries = 3,
+      tool_syntax_guard = true,
+      max_syntax_retries = 3,
+      syntax_reinject_manifest = false,      -- true = full manifest even on 1st attempt
+      syntax_guard_ignore_code_fences = true,-- ignore ```lua/```text examples in prose
+      auto_squash_on_mutation = true,
+      continuation_prompt = "ok",
+      dedup_exceptions = { "task_complete*", "delegate_plan*", "shell*", "mcp_browser_*", "search*", "read_file*", "read_chunk*" },
     },
     token_estimation = {
         chars_per_token = 3.5,

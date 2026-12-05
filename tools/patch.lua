@@ -15,7 +15,18 @@ local PATCH_MANIFEST = {
         end
         return true, nil
     end,
-
+    classify = function(result)
+        local output = type(result) == "table" and tostring(result.output or "") or tostring(result or "")
+        local signal = type(result) == "table" and tostring(result.signal or "") or ""
+        if signal == "FAILURE" or signal == "ERROR" then return false, "signal=" .. signal end
+        if output:find("[PATCH FAILED]", 1, true) then return false, 'Patch failed to apply' end
+        if output:find("[DISK ERROR]", 1, true) then return false, 'Disk error during patch' end
+        if output:find("[MCP EXECUTION ERROR]", 1, true) then return false, 'MCP execution error' end
+        if output:find("[ERROR]", 1, true) and not output:find("[SUCCESS]", 1, true) then
+            return false, 'Patch execution error'
+        end
+        return true, nil
+    end,
     generate_hint = [[
 PAYLOAD FORMAT FOR `patch`:
 Output ONLY SEARCH/REPLACE diff blocks. DO NOT include the file path.
@@ -58,6 +69,14 @@ TOOL-SPECIFIC REVIEW CHECKS FOR `patch`:
     multi_stage_docs = [[
 This tool is marked [MS] (Multi-Stage). When you see this tag, use the SHORT-FORM command: output ONLY `patch:file/path` WITHOUT any SEARCH/REPLACE blocks. The system will automatically guide you through Intent → Generate → Review to produce the correct payload. DO NOT include SEARCH/REPLACE blocks in your initial command — the multi-stage pipeline will generate them for you after you specify the goal and file path.
 ]],
+    ms = {
+        target = "first_line",
+        dedup = "target",
+        mutation_domain = "disk", -- [MSV5:mutation-domain]
+        read_only = false,
+        policy = { max_steps = 1, hitl_on_mutate = false, retry_on_fail = true },
+        success_criteria = "The SEARCH/REPLACE blocks match the actual file content exactly. The patch applies without [PATCH FAILED]. The resulting file is syntactically valid.",
+    },
 }
 
 local function register(registry)
@@ -101,20 +120,27 @@ local function register(registry)
 
         local path = utils.trim(path_line)
 
-        -- Handle absolute vs relative paths
-        local rel_path
-        local full_path
-
-        if path:match("^/") then
-            -- Absolute path: use as-is for full_path, derive rel_path for KB key
-            full_path = path
-            rel_path = path
-        else
-            -- Relative path: normalize relative to PROJECT_ROOT
-            rel_path = utils.normalize_path(ctx.config.PROJECT_ROOT, path)
-            full_path = ctx.config.PROJECT_ROOT .. "/" .. rel_path
+        -- [MSV6:path-jail] confine writes to PROJECT_ROOT; ALLOW_ABSOLUTE_PATHS whitelist escapes
+        local rel_path, full_path
+        do
+            local root = ctx.config.PROJECT_ROOT or "."
+            local allowed_abs = false
+            for _, p in ipairs(ctx.config.ALLOW_ABSOLUTE_PATHS or {}) do
+                if path == p or path:sub(1, #p + 1) == p .. "/" then allowed_abs = true break end
+            end
+            if allowed_abs then
+                rel_path, full_path = path, path
+            else
+                if path:match("^/") then
+                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                end
+                rel_path = utils.normalize_path(root, path)
+                if rel_path:match("^%.%.") or rel_path:find("/%.%.") then
+                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                end
+                full_path = root .. "/" .. rel_path
+            end
         end
-
         if not ctx.knowledge_base[rel_path] then
             local content = utils.read_file_range(full_path)
             if content then ctx:add_file(rel_path, content)
@@ -129,7 +155,8 @@ local function register(registry)
             local w_ok, w_err = utils.write_file(full_path, new_content)
             if w_ok then
                 ctx:add_file(rel_path, new_content)
-                ctx.file_states[rel_path] = "RECENTLY_MODIFIED"
+                ctx.file_states[rel_path] = "MODIFIED" -- [MSV6:state-vocab]
+                if ctx.mark_file_mutated then ctx:mark_file_mutated(rel_path) end -- [MSV6:dedup-invalidation]
                 ctx:squash_last_mutation(agent_name)
                 local diff_output = diff_str and diff_str ~= "" and ("\n\n--- UNIFIED DIFF ---\n" .. diff_str) or ""
                 return { output = string.format("\n[SUCCESS]: Applied %d patch block(s) to %s.%s", changes_or_err, rel_path, diff_output), signal = "MUTATION_SUCCESS" }

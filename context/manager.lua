@@ -62,15 +62,17 @@ local function _dedup_file_contexts(ctx, agent_name)
     end
 
     -- Remove stale file_context blocks from older messages
+    -- Index 1 is the task definition message; never mutate it.
     local removed = 0
-    for i = 1, #history do
+    for i = 2, #history do
         local msg = history[i]
         if msg and msg.content and #msg.content > 100 then
             local original = msg.content
             local new_content = msg.content
             for path, latest_idx in pairs(latest_occurrence) do
                 if latest_idx > i then
-                    new_content = new_content:gsub('<file_context%s+path="' .. path .. '"[^>]-[^<]-</file_context>', '')
+                    local escaped_path = path:gsub("([%.%+%-%*%[%]%(%)%$%^])", "%%%1")
+                    new_content = new_content:gsub('<file_context%s+path="' .. escaped_path .. '">.-</file_context>', '')
                 end
             end
             new_content = new_content:gsub("\n\n\n+", "\n\n")
@@ -90,39 +92,6 @@ end
 -- ============================================================================
 
 --- Truncate any tool output content exceeding the cap.
-local function _truncate_tool_outputs(ctx, agent_name)
-    local history = M.get_history(ctx, agent_name)
-    local cap = get_tool_output_cap(ctx)
-    for i = 1, #history do
-        local msg = history[i]
-        if msg and msg.content then
-            -- Tool outputs are stored as user messages with [SHELL, [SEARCH, etc. prefixes
-            -- or as assistant messages containing <tool_output> tags
-            if msg.role == "user" and (msg.content:match("^%[SHELL") or msg.content:match("^%[SEARCH")
-                or msg.content:match("^%[FILE") or msg.content:match("^%[TOOL")) then
-                if #msg.content > cap then
-                    local truncated = msg.content:sub(1, cap) .. "\n... [truncated]"
-                    msg.content = truncated
-                end
-            elseif msg.role == "assistant" and msg.content:match("<tool_output") then
-                -- Truncate individual tool_output blocks
-                local new_content = msg.content:gsub(
-                    "<tool_output%s+name=\"([^\"]+)\"[^>]*>(.-)</tool_output>",
-                    function(name, body)
-                        if #body > cap then
-                            return string.format('<tool_output name="%s">%s\n... [truncated]</tool_output>', name, body:sub(1, cap))
-                        end
-                        return string.format('<tool_output name="%s">%s</tool_output>', name, body)
-                    end
-                )
-                if new_content ~= msg.content then
-                    msg.content = new_content
-                end
-            end
-        end
-    end
-end
-
 -- ============================================================================
 -- STEP 3: SLIDING WINDOW
 -- ============================================================================
@@ -190,20 +159,75 @@ local function _token_budget_check(ctx, agent_name)
 end
 
 -- ============================================================================
--- MESSAGE HISTORY (4-STEP PIPELINE)
+-- MESSAGE HISTORY (APPEND-ONLY + EPOCHAL COMPACTION)
 -- ============================================================================
-
-function M.add_message(ctx, agent_name, role, content)
+-- [MSV2:append-only] History is append-only between compaction epochs.
+-- New tool outputs are truncated ONCE at insert time; old messages are never rewritten.
+function M.add_message(ctx, agent_name, role, content, kind) -- [MSV4:msg-kind]
     ctx.history[agent_name] = ctx.history[agent_name] or {}
-    table.insert(ctx.history[agent_name], { role = role, content = content })
-
-    -- Run the 4-step pipeline
+    local cap = get_tool_output_cap(ctx)
+    if role == "user" and type(content) == "string" and #content > cap then
+        local head = content:sub(1, 32)
+        if head:match("^%[SHELL") or head:match("^%[SEARCH") or head:match("^%[FILE")
+            or head:match("^%[TOOL") or head:match("^%[MCP") then
+            content = content:sub(1, cap) .. "\n... [truncated]"
+        end
+    end
+    table.insert(ctx.history[agent_name], { role = role, content = content, kind = kind }) -- [MSV4:msg-kind]
+    -- Emergency valve ONLY: 2x configured limits. Normal path never rewrites history.
+    local h = ctx.history[agent_name]
+    local max_msgs = get_max_messages(ctx)
+    local max_tokens = get_max_tokens(ctx)
+    local total_chars = 0
+    for _, m in ipairs(h) do total_chars = total_chars + #(m.content or "") end
+    if #h > max_msgs * 3 or math.floor(total_chars / 4) > max_tokens * 3 then
+        logger.warn(string.format("[MANAGER] Hard cap exceeded for '%s' -> epoch compaction", agent_name))
+        M.compact(ctx, agent_name)
+    end
+end
+--- Explicit compaction epoch: dedup file contexts, sliding window, token budget.
+function M.compact(ctx, agent_name)
     _dedup_file_contexts(ctx, agent_name)
-    _truncate_tool_outputs(ctx, agent_name)
     _sliding_window(ctx, agent_name)
     _token_budget_check(ctx, agent_name)
 end
-
+-- [MSV2:cb-feedback] MS episode outcome -> circuit breaker state (consecutive, reset on success)
+function M.record_ms_outcome(ctx, tool_name, ok, fail_streak)
+    local cb = ctx.config and ctx.config.CIRCUIT_BREAKER
+    if not cb or not cb.enabled or not tool_name then return end
+    ctx.circuit_breaker_state = ctx.circuit_breaker_state or {}
+    local e = ctx.circuit_breaker_state[tool_name] or { failures = 0, triggered_turn = nil }
+    if ok then
+        e.failures = 0
+        e.triggered_turn = nil
+    else
+        e.failures = (e.failures or 0) + (fail_streak or 1)
+        if e.failures >= cb.threshold then
+            e.triggered_turn = ctx.current_turn or 0
+        end
+    end
+    ctx.circuit_breaker_state[tool_name] = e
+end
+-- [MSV2:scoped-dedup] MS short-form markers live separately and are cleared per plan step
+function M.add_ms_executed(ctx, key)
+    ctx.ms_executed = ctx.ms_executed or {}
+    if key and key ~= "" then ctx.ms_executed[key] = true end
+end
+function M.is_ms_executed(ctx, key)
+    return (ctx.ms_executed or {})[key] == true
+end
+-- [MSV6:dedup-invalidation] a fresh mutation re-opens the short-form for this target
+function M.mark_file_mutated(ctx, path)
+    if not path or path == "" then return end
+    ctx.ms_executed = ctx.ms_executed or {}
+    local suffix = ":" .. path
+    for key in pairs(ctx.ms_executed) do
+        if key:sub(-#suffix) == suffix then ctx.ms_executed[key] = nil end
+    end
+end
+function M.clear_ms_executed(ctx)
+    ctx.ms_executed = {}
+end
 function M.get_history(ctx, agent_name)
     return ctx.history[agent_name] or {}
 end
@@ -389,11 +413,11 @@ end
 -- THOUGHTS
 -- ============================================================================
 
-function M.add_thought(ctx, turn, thought_text)
+function M.add_thought(ctx, turn, thought_text, agent_name) -- [MSV5:reasoning-echo]
     ctx.thoughts = ctx.thoughts or {}
     -- Clean: strip markdown formatting for storage
     local clean = thought_text:gsub("```[^\n]*\n", ""):gsub("```", "")
-    table.insert(ctx.thoughts, { turn = turn, content = clean })
+    table.insert(ctx.thoughts, { turn = turn, content = clean, agent = agent_name }) -- [MSV5:reasoning-echo]
     -- Keep last 50 thoughts
     while #ctx.thoughts > 50 do
         table.remove(ctx.thoughts, 1)
@@ -475,6 +499,14 @@ function M.optimize_context(ctx, instructions)
         ctx.task_summary = utils.trim(instructions.update_summary)
         table.insert(results, "Summary updated.")
     end
+    -- [MSV2:explicit-compact] optimize_context:{"compact":true}
+    if instructions.compact then
+        local agent_name = instructions.agent_name
+        if agent_name then M.compact(ctx, agent_name) else
+            for a, _ in pairs(ctx.history) do M.compact(ctx, a) end
+        end
+        table.insert(results, "History compacted (epoch).")
+    end
     -- Summarize history (deterministic, no LLM)
     if type(instructions.summarize_history) == "table" then
         local sh = instructions.summarize_history
@@ -501,19 +533,18 @@ function M.summarize_history(ctx, agent_name, keep_count)
     if summarize_to < 2 then return "Nothing to summarize." end
 
     local summary_parts = {}
-    for i = 1, summarize_to do
+    for i = 2, summarize_to do
         local msg = history[i]
         if msg and msg.content then
             table.insert(summary_parts, string.format("[%s]: %s", msg.role, msg.content:sub(1, 200)))
         end
     end
-
     local summary_text = "[SUMMARY]\n" .. table.concat(summary_parts, "\n")
-    -- Remove summarized messages and insert summary
-    for i = summarize_to, 1, -1 do
+    -- Remove summarized messages (preserve system prompt at index 1) and insert summary at position 2
+    for i = summarize_to, 2, -1 do
         table.remove(history, i)
     end
-    table.insert(history, { role = "user", content = summary_text })
+    table.insert(history, 2, { role = "user", content = summary_text })
 
     logger.info(string.format("[MANAGER] Summarized %d messages for '%s'", summarize_to, agent_name))
     return string.format("Summarized %d messages into digest.", summarize_to)

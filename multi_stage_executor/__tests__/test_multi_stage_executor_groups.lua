@@ -451,7 +451,19 @@ Correction 3: Use printf instead.
 </REVIEW>
     ]])
         assert.truthy(exec.intent_raw:find("Correction 3"), "Third correction merged")
-        assert.truthy(exec.intent_raw:find("Accumulated reviewer notes"), "Older corrections summarized")
+        -- [MSV3:test-threshold] <=3 corrections are listed individually; summarization starts at 4th
+        assert.falsy(exec.intent_raw:find("Accumulated reviewer notes"), "3 corrections still listed individually")
+        step = exec:feed_response("printf \"hello\"")
+        step = exec:feed_execution_result({ output = "hello" })
+        step = exec:feed_response([[
+<REVIEW>
+VERDICT: REVISE
+CORRECTION:
+Correction 4: Final tweak.
+</REVIEW>
+    ]])
+        assert.truthy(exec.intent_raw:find("Accumulated reviewer notes", 1, true), "Older corrections summarized after 4th")
+        assert.truthy(exec.intent_raw:find("Correction #4 (latest)", 1, true), "4th labeled as latest")
     end)
 end)
 

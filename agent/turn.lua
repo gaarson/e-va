@@ -77,7 +77,7 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
         registry = tool_registry
     }
     ctx.current_turn = turn
-    ctx.consecutive_recoveries = 0
+    -- [MSV4:recoveries-persist] counter survives across turns; reset on success in command_flow
     local synced_files = ctx:sync_files()
     if #synced_files > 0 then
         logger.info(string.format("[FS WATCHER] Auto-synced %d changed file(s): %s", #synced_files, table.concat(synced_files, ", ")))
@@ -147,7 +147,7 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
             if had_input then
                 local cmd = command_parser.parse(had_input, config)
                 if cmd.action == 'DISCARD' then
-                    ctx:drop_last_message(agent_name)
+                    -- [MSV4:discard-safe] partial output was never stored in history; do NOT drop user msg
                     logger.info("[INTERRUPT] User discarded partial output. Retrying.")
                     response_data = nil
                 elseif cmd.action == 'MESSAGES' then
@@ -176,11 +176,15 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
     end
 
     utils.flush_stream_buffer(printer)
+    -- [MSV4:interrupt-signal] honor AUTO_LOOP requested by interruption handling
+    if signal then
+        save_state()
+        return signal
+    end
     if not response_data then
         -- FAILSAFE LOGGING: Enhanced diagnostics for network failures
         local diag_msg = string.format("FATAL: Network unreachable after %d attempts. Err=%s, URL=%s, Model=%s",
             max_retries, tostring(err or "nil"), agent_cfg.url or "UNSET", agent_cfg.model or "UNSET")
-        logger.error(diag_msg)
         logger.error(diag_msg)
         status_server.add_log(string.format("Turn %d ERROR: Network unreachable for agent %s (URL=%s, Model=%s)",
             turn, agent_name, agent_cfg.url or "UNSET", agent_cfg.model or "UNSET"))
@@ -195,6 +199,10 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
         })
         return "ERROR"
     end
+    -- [MSV5:image-ack] mark images as sent ONLY after a real response arrived
+    if context_data.pending_image_hashes and ctx.last_sent_image_hashes then
+        for _, h in ipairs(context_data.pending_image_hashes) do ctx.last_sent_image_hashes[h] = true end
+    end
     -- Token usage tracking
     if response_data.usage and response_data.usage.total_tokens then
         status_server.update_status({tokens_used = response_data.usage.total_tokens})
@@ -203,11 +211,11 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
     -- 1. Extract response content FIRST
     local content = ""
     if response_data.choices and response_data.choices[1] and response_data.choices[1].message then
-        content = response_data.choices[1].message.content
+        content = response_data.choices[1].message.content or ""
     end
     -- Store reasoning separately for tool access (multi-stage generate, etc.)
     if response_data.full_reason and response_data.full_reason ~= "" then
-        ctx:add_thought(turn, response_data.full_reason)
+        ctx:add_thought(turn, response_data.full_reason, agent_name) -- [MSV5:reasoning-echo]
     end
 
     -- HANDLE TIMED-OUT RESPONSES
@@ -221,144 +229,64 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
         ui.print_warning(string.format("Response truncated: hit max_tokens limit (%d chars). Increase max_tokens in agent config for longer responses.", #(content or "")))
     end
     -- SELECTIVE MULTI-STAGE ROUTING (Two-phase tool invocation)
-    if agent_cfg.use_selective_multi_stage and agent_cfg.multi_stage_tools then
-                local executor_parse = command_executor.new(ctx, agent_name)
-        local parsed_cmd, _ = executor_parse:parse_command(content)
-        -- Guard: bare tool name (no colon) = doc request, skip MS routing
-        if parsed_cmd and parsed_cmd:find(":") then
-            local tool_name = parsed_cmd:match("^([^:]+)") or parsed_cmd
-            tool_name = utils.trim(tool_name)
-            local is_multi_stage_tool = false
-            for _, ms_tool in ipairs(agent_cfg.multi_stage_tools) do
-                if tool_name == ms_tool then
-                    is_multi_stage_tool = true
-                    break
-                end
+    -- [MSV4:reroute-recovered] reusable router; also called after empty-response recovery
+    local function try_ms_route(c, prefix_msgs)
+        local ms_router = require("agent.ms_router")
+        local routed = ms_router.route(c, agent_name, agent_cfg, ctx, config, deps, turn)
+        if not routed then return nil end
+        if routed.action == "duplicate" or routed.action == "circuit_breaker" then
+            save_state()
+            return "AUTO_LOOP"
+        elseif routed.action == "run" then
+            local sig = multi_stage.run_multi_stage_loop(
+                routed.multi_exec, agent_name, agent_cfg, routed.task_desc, routed.label,
+                true, routed.intent_params, ctx, config, deps, prefix_msgs)
+            save_state() -- [MSV5:ms-save-state] persist the episode summary immediately
+            return sig
+        end
+        return nil
+    end
+    -- [SYNTAX-GUARD] Must run BEFORE anything is written to history and BEFORE MS routing.
+    -- A non-native reply is dropped entirely; the model receives a registry-rendered
+    -- instruction and the turn is retried via AUTO_LOOP.
+    do
+        local g = require("command_syntax").guard(ctx, agent_name, content)
+        if g then
+            logger.warn(string.format("[SYNTAX GUARD] %s dialect=%s where=%s attempt=%d",
+            g.type, tostring(g.info.dialect), tostring(g.info.where), g.attempt))
+            status_server.add_log(string.format("Turn %d: invalid tool syntax (%s), attempt %d",
+            turn, tostring(g.info.dialect), g.attempt))
+            ctx:add_message(agent_name, "user", g.message, "engine")
+            save_state()
+            if g.type == "ERROR" then
+              ui.print_error("Model keeps emitting non-native tool syntax. Turn aborted.")
+              return "ERROR"
             end
-            if is_multi_stage_tool then
-                logger.info(string.format("[SELECTIVE MULTI-STAGE] Routing tool '%s' through multi-stage executor", tool_name))
-                -- FIX (MS re-creation loop): dedup guard BEFORE dispatching to run_multi_stage_loop.
-                if ctx:is_duplicate_command(parsed_cmd) then
-                    logger.warn(string.format("[SELECTIVE MULTI-STAGE] Duplicate MS command blocked: %s", parsed_cmd))
-                    ctx:add_message(agent_name, "user",
-                        "[SYSTEM: DUPLICATE COMMAND BLOCKED] You already executed this command successfully (multi-stage). Do NOT repeat it. Proceed to the next step.")
-                    save_state()
-                    return "AUTO_LOOP"
-                end
-                local file_path = nil
-                local has_payload = false
-                if tool_name == "patch" then
-                    local args_part = parsed_cmd:match("^patch:%s*(.*)")
-                    if args_part then
-                        local first_line = args_part:match("^[^\r\n]+")
-                        if first_line then
-                            file_path = utils.trim(first_line)
-                        end
-                        -- Check if there's actual SEARCH/REPLACE content (not just a file path)
-                        if args_part:find("<<<<<<< SEARCH") or args_part:find("=======") then
-                            has_payload = true
-                        end
-                    end
-                elseif tool_name == "create_file" then
-                    local args_part = parsed_cmd:match("^create_file:%s*(.*)")
-                    if args_part and utils.trim(args_part) ~= "" then
-                        local first_line = args_part:match("^[^\r\n]+")
-                        if first_line then
-                            file_path = utils.trim(first_line)
-                        end
-                        -- Check if there's content after the file path
-                        local rest = args_part:match("^[^\r\n]+\r?\n(.*)")
-                        if rest and utils.trim(rest) ~= "" then
-                            has_payload = true
-                        end
-                    end
-                elseif tool_name == "delegate_plan" then
-                    local args_part = parsed_cmd:match("^delegate_plan:%s*(.*)")
-                    if args_part and utils.trim(args_part) ~= "" then
-                        has_payload = true
-                    end
-                else
-                    -- For other tools, any args after colon means payload exists
-                    local args_part = parsed_cmd:match("^" .. tool_name .. ":%s*(.*)")
-                    if args_part and utils.trim(args_part) ~= "" then
-                        has_payload = true
-                    end
-                end
-                local last_user_msg = nil
-                local history = ctx.history[agent_name] or {}
-                for i = #history, 1, -1 do
-                    if history[i].role == "user" then
-                        last_user_msg = history[i].content
-                        break
-                    end
-                end
-                last_user_msg = last_user_msg or ""
-                -- Dynamic context truncation: scale to ~30% of available context (min 2000 chars)
-                local max_ctx_chars = math.floor((limits.MAX_CONTEXT - limits.RESERVED_OUTPUT - limits.SYSTEM_PROMPT_ESTIMATE) * 0.3 * (limits.CHARS_PER_TOKEN or 3.5))
-                last_user_msg = utf8_safe_truncate(last_user_msg, math.max(2000, max_ctx_chars))
-                local task_desc
-                local payload_hint
-                if has_payload then
-                    -- Phase 2: Full command with payload - refine and re-execute
-                    task_desc = string.format(
-                        "Original command issued by the agent:\n" ..
-                        "||| COMMAND |||\n%s\n||| END_COMMAND |||\n\n" ..
-                        "Context from conversation:\n%s\n\n" ..
-                        "Refine and re-execute this command. Preserve the tool choice and intent, but ensure the payload is correct and complete.",
-                        parsed_cmd, last_user_msg
-                    )
-                    payload_hint = "Refine and execute the payload for this tool based on the task context. Use the original command as a starting point."
-                else
-                    -- Phase 1: Tool-only declaration - generate payload from scratch
-                    task_desc = string.format(
-                        "The agent has declared intent to use tool '%s'%s.\n\n" ..
-                        "Context from conversation:\n%s\n\n" ..
-                        "Generate the complete payload for this tool. Determine what needs to be done based on the conversation context and project state.",
-                        tool_name,
-                        file_path and string.format(" on file '%s'", file_path) or "",
-                        last_user_msg
-                    )
-                    payload_hint = string.format(
-                        "Generate a complete, valid payload for tool '%s'%s. " ..
-                        "Analyze the conversation context to determine what changes are needed. " ..
-                        "Ensure the payload is syntactically correct and addresses the current task.",
-                        tool_name,
-                        file_path and string.format(" targeting file '%s'", file_path) or ""
-                    )
-                end
-                local success_criteria
-                if tool_name == "patch" then
-                    success_criteria = "The SEARCH/REPLACE blocks match the actual file content exactly. The patch applies without [PATCH FAILED]. The resulting file is syntactically valid."
-                elseif tool_name == "create_file" then
-                    success_criteria = "The file is created successfully. The content is syntactically valid for the target language and matches the stated goal."
-                elseif tool_name == "delegate_plan" then
-                    success_criteria = "The payload is valid JSON with a non-empty plan array and a descriptive memo."
-                else
-                    success_criteria = string.format("Tool '%s' executes successfully without errors. The payload is syntactically valid and produces the expected result.", tool_name)
-                end
-                local multi_exec = multi_stage_executor.new(ctx, agent_name, {
-                    max_iterations = agent_cfg.multi_stage_max_iterations or 3,
-                    file_path = file_path
-                })
-                return multi_stage.run_multi_stage_loop(
-                    multi_exec,
-                    agent_name,
-                    agent_cfg,
-                    task_desc,
-                    "SELECTIVE MULTI-STAGE",
-                    true,
-                    {
-                        tool_name = tool_name,
-                        payload_hint = payload_hint,
-                        success_criteria = success_criteria,
-                        file_path = file_path
-                    },
-                    ctx, config, deps
-                )
-            end
+            return "AUTO_LOOP"
         end
     end
 
+    -- [MSV7:ms-retain] Save assistant reasoning BEFORE MS routing so it survives ERROR.
+    local _ms_hist_content = content
+    if _ms_hist_content:find("||| COMMAND |||") then
+        local _idx = _ms_hist_content:find("||| COMMAND |||")
+        _ms_hist_content = _ms_hist_content:sub(1, _idx - 1)
+    end
+    _ms_hist_content = utils.trim(_ms_hist_content)
+    local _ms_saved_idx = nil
+    if _ms_hist_content ~= "" then
+        ctx:add_message(agent_name, "assistant", _ms_hist_content)
+        _ms_saved_idx = #(ctx.history[agent_name] or {})
+    end
+    local ms_sig = try_ms_route(content, messages)
+    if ms_sig then return ms_sig end
+    -- MS did not route: remove the pre-saved msg (process_turn_response will handle it)
+    if _ms_saved_idx then
+        local h = ctx.history[agent_name]
+        if h and #h >= _ms_saved_idx and h[_ms_saved_idx].role == "assistant" then
+            table.remove(h, _ms_saved_idx)
+        end
+    end
     -- HANDLE EMPTY RESPONSE: Strategy-pattern recovery
     if content == "" or utils.trim(content) == "" then
         logger.warn("[EMPTY RESPONSE] LLM returned empty content. Classifying failure and attempting targeted recovery...")
@@ -399,6 +327,9 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
         content = recovered_content
         messages = recovered_messages
         err = recovered_err
+        -- [MSV4:reroute-recovered] recovered content must also pass through MS
+        local ms_sig2 = try_ms_route(content, messages)
+        if ms_sig2 then return ms_sig2 end
     end
 
     -- 2. Process turn response

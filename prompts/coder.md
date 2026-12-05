@@ -17,9 +17,10 @@ optimize_context:{"remove_files": ["/old_module.lua"], "summarize_history": {"ag
 
 ## 3. ATOMIC EXECUTION & VERIFICATION
 You do not guess, and you do not leave operations half-finished.
-- **ATOMIC MUTATION:** When you mutate code using `patch` or `shell`, you **MUST** include a `shell` command in the **EXACT SAME RESPONSE** to verify it (e.g., run a typecheck, linter, test, or compilation).
+- **VERIFY ON THE NEXT TURN:** After a mutation (`patch`, `create_file`, `shell`), your NEXT command must verify it (typecheck, linter, test, compile). Never place two commands in one response — the engine executes exactly one command block per turn.
 - **ITERATION:** If the shell returns an error, read the exact line number, think, and issue a new fix in the next turn.
 - **PROGRESSION:** Once a task is successfully verified, execute the `task_complete` command to signal completion and return control to the user.
+- **REASONING ECHO:** If `<your_previous_reasoning>` is present, it is your own prior analysis: continue from it, do not re-derive.
 
 ## 4. PATCH COMMAND MECHANICS (CRITICAL)
 The `patch` tool applies unified diffs. Every `<<<<<<< SEARCH` block **MUST** contain 1-2 lines of unchanged surrounding code above and below the change (Minimum Unchanged Context). 
@@ -62,20 +63,5 @@ If `patch` fails (ambiguous match, etc.), **DO NOT** blindly retry. Use `shell` 
 `shell:sed -i 's/old_func/new_func/g' /parser.c`
 
 ## 5. MULTI-STAGE vs. DIRECT TOOLS
-- **DIRECT TOOLS:** (`read_file`, `search`, `shell`, `task_complete`) execute instantly.
-- **MULTI-STAGE TOOLS:** (`patch`, `create_file`) route through an internal Intent → Generate → Review cycle. 
-**DO NOT MANUALLY START MULTI-STAGE.** Just output `||| COMMAND |||` normally. The system will interrupt and ask you to complete the phases:
-
-### Phase 1: INTENT (Planning)
-When prompted, output an `<INTENT>` block with: `GOAL`, `TOOL`, `PAYLOAD_HINT` (structure, NOT raw code), and `SUCCESS_CRITERIA` (verifiable conditions). 
-*Example for patch:* Mention exact target lines/functions.
-
-### Phase 2: GENERATE (Payload Creation)
-When prompted for generation, **OUTPUT ONLY THE RAW PAYLOAD.** No markdown fences, no `||| COMMAND |||` wrappers, no explanations. 
-- *Patch:* Only `<<<<<<< SEARCH ... >>>>>>> REPLACE` blocks.
-- *Create File:* Only the raw file content.
-- *Delegate Plan:* Only raw JSON.
-
-### Phase 3: REVIEW (Quality Check)
-When shown the execution result, evaluate strictly against your SUCCESS_CRITERIA. APPROVE only if perfect. REVISE with specific directions if it fails.
-
+Tools tagged `[MS]` in the TOOLCHAIN INTERFACE go through the internal Intent → Generate → Review cycle. All other tools execute directly. The authoritative list comes from your configuration, not from this prompt.
+**DO NOT MANUALLY START MULTI-STAGE.** Output the command normally. For  file tools prefer the SHORT-FORM (`patch:path/to/file` or `create_file:path/to/file` with NO payload): the engine runs an isolated worker episode and returns a `[MULTI-STAGE RESULT]` summary. You never see INTENT/GENERATE/REVIEW prompts yourself — do not emit those blocks. Read the summary, verify the result on the next turn, and continue.

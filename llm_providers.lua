@@ -25,7 +25,10 @@ M.register("openai", {
             payload = utils.deep_merge(payload, override_params)
         end
         if payload.stream == nil then payload.stream = false end
-
+        -- [MSV5:stream-usage] ask for usage in the final SSE chunk (OpenAI-compatible servers)
+        if payload.stream then
+            payload.stream_options = utils.deep_merge(payload.stream_options or {}, { include_usage = true })
+        end
         for k, v in pairs(payload) do
             if v == nil then
                 payload[k] = nil

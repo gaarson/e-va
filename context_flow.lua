@@ -66,14 +66,17 @@ function M.new(flow_config, full_config)
     }
     self.task_outcomes = {}
     self.executed_commands = {}
+    self.ms_executed = {}
+    self.circuit_breaker_state = {} -- [MSV3:cb-snapshot]
+    self.syntax_retries = {}        -- [SYNTAX-GUARD] per-agent non-native syntax streak
     return self
 end
 
 -- ============================================================================
 -- HISTORY / KNOWLEDGE BASE (delegates to context.manager)
 -- ============================================================================
-function M:add_message(agent_name, role, content)
-    return manager.add_message(self, agent_name, role, content)
+function M:add_message(agent_name, role, content, kind) -- [MSV4:msg-kind]
+    return manager.add_message(self, agent_name, role, content, kind)
 end
 function M:get_history(agent_name)
     return manager.get_history(self, agent_name)
@@ -120,8 +123,8 @@ end
 function M:replace_last_assistant_message(agent_name, new_content)
     return manager.replace_last_assistant_message(self, agent_name, new_content)
 end
-function M:add_thought(turn, thought_text)
-    return manager.add_thought(self, turn, thought_text)
+function M:add_thought(turn, thought_text, agent_name) -- [MSV5:reasoning-echo]
+    return manager.add_thought(self, turn, thought_text, agent_name)
 end
 function M:get_thoughts_digest()
     return manager.get_thoughts_digest(self)
@@ -139,6 +142,13 @@ end
 -- ============================================================================
 -- CONTEXT BUILDING (delegates to context.builder)
 -- ============================================================================
+function M:add_ms_executed(key) return manager.add_ms_executed(self, key) end
+function M:is_ms_executed(key) return manager.is_ms_executed(self, key) end
+function M:mark_file_mutated(path) return manager.mark_file_mutated(self, path) end -- [MSV6:dedup-invalidation]
+function M:clear_ms_executed() return manager.clear_ms_executed(self) end
+function M:record_ms_outcome(tool_name, ok, fail_streak)
+    return manager.record_ms_outcome(self, tool_name, ok, fail_streak)
+end
 function M:build_context(agent_name, agent_cfg, available_tokens)
     return builder.build_context(self, agent_name, agent_cfg, available_tokens)
 end

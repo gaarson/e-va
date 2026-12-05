@@ -13,12 +13,14 @@ M.stream_token_printer = ui.stream.stream_token_printer
 M.flush_stream_buffer = ui.stream.flush_stream_buffer
 -- Re-export string functions
 M.trim = strings.trim
+M.utf8_safe_truncate = strings.utf8_safe_truncate -- [MSV4:utf8-truncate]
 M.normalize_path = strings.normalize_path
 -- Re-export config functions
 M.deep_merge = config.deep_merge
 M.load_config = config.load_config
 M.apply_agent_defaults = config.apply_agent_defaults
 -- Re-export file_io functions
+M.file_exists = file_io.file_exists
 M.copy_file = file_io.copy_file
 M.read_file_range = file_io.read_file_range
 M.write_file = file_io.write_file
@@ -43,6 +45,7 @@ M.estimate_image_tokens = images.estimate_image_tokens
 M.get_image_dimensions = images.get_image_dimensions
 M.compress_image = images.compress_image
 M.load_images_from_dir = images.load_images_from_dir
+M._compute_image_hash = images._compute_image_hash
 M._compress_stats = images._compress_stats
 -- Re-export diff functions
 M.compute_diff = diff.compute_diff

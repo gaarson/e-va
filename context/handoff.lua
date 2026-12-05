@@ -17,6 +17,11 @@ function M.generate_handoff_memo(ctx, agent_name, agent_cfg)
     local parts = {}
     local tokens = 0
     table.insert(parts, string.format("<handoff_memo agent=\"%s\">", agent_name))
+    -- Preserve rich memo set by tools (e.g. delegate_plan) before structural sections overwrite it
+    if ctx.handoff_memo and ctx.handoff_memo ~= "" then
+        table.insert(parts, "<architect_instructions>" .. ctx.handoff_memo .. "</architect_instructions>")
+        tokens = tokens + math.ceil(#ctx.handoff_memo / div)
+    end
     for _, sec in ipairs(sections) do
         if sec == "execution_plan" then
             local plan_text = builder.get_plan_text(ctx)
@@ -282,10 +287,13 @@ function M.get_handoff_files(ctx)
     end
     -- 4. Remaining knowledge base files (if needed)
     if ctx.config.HANDOFF.pass_knowledge_base then
+        local count = 0
+        for _ in pairs(files_to_pass) do count = count + 1 end
         for path, _ in pairs(ctx.knowledge_base) do
             if not files_to_pass[path] then
                 files_to_pass[path] = true
-                if #files_to_pass >= max_files then break end
+                count = count + 1
+                if count >= max_files then break end
             end
         end
     end
@@ -339,7 +347,7 @@ function M.inject_handoff_files(ctx, agent_name)
     -- Helper: determine status
     local function get_status(path)
         if ctx.pinned_files[path] then return "PINNED"
-        elseif ctx.file_states[path] == "RECENTLY_MODIFIED" then return "RECENTLY_MODIFIED" end
+        elseif ctx.file_states[path] == "MODIFIED" or ctx.file_states[path] == "CREATED" or ctx.file_states[path] == "RECENTLY_MODIFIED" then return ctx.file_states[path] end -- [MSV6:state-vocab]
         return "READ_ONLY"
     end
     -- Helper: calculate line count

@@ -20,6 +20,7 @@ local function register(registry)
             if ctx.current_task_index < #ctx.execution_plan then
                 local old_idx = ctx.current_task_index
                 ctx.current_task_index = ctx.current_task_index + 1
+                if ctx.clear_ms_executed then ctx:clear_ms_executed() end -- [MSV2:scoped-dedup]
                 local next_task = ctx.execution_plan[ctx.current_task_index]
                 return {
                     output = string.format("\n[SYSTEM]: Step %d/%d complete. Moving to step %d. New target loaded: %s",

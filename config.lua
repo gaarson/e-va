@@ -30,7 +30,7 @@ local function resolve_env(key, default)
                     if line ~= "" and not line:match("^#") then
                         local k, v = line:match("^([A-Za-z_][A-Za-z0-9_]*)=(.*)")
                         if k and v then
-                            v = v:gsub('^"', ''):gsub('"$', ''):gsub("^'", ''):gsub("'", "$")
+                            v = v:gsub('^"', ''):gsub('"$', ''):gsub("^'", ''):gsub("'$", "")
                             _env_cache[k] = v
                         end
                     end
@@ -67,13 +67,14 @@ function M.get()
     -- }
 
     cfg.LIMITS = {
-        MAX_CONTEXT = 160000,
+        MAX_CONTEXT = 90000,
         RESERVED_OUTPUT = 5000,
         SYSTEM_PROMPT_ESTIMATE = 6000,
         MEMORY_RATIO = 0.8,
         CHARS_PER_TOKEN = 3.5,
         MCP_MAX_OUTPUT_TOKENS = 16000,
         SHELL_TIMEOUT = 60,           -- seconds, hard timeout for non-interactive shell
+        MS_EPISODE_MAX_SECONDS = 300, -- [MSV6:episode-budget] wall-clock cap per ro/mixed episode
     }
 
     cfg.CONTEXT_FLOW = {
@@ -94,8 +95,11 @@ function M.get()
         },
         command_flow = {
             max_retries = 3,
+            tool_syntax_guard = true,
+            max_syntax_retries = 3,
+            syntax_reinject_manifest = false,      -- true = full manifest even on 1st attempt
+            syntax_guard_ignore_code_fences = true,-- ignore ```lua/```text examples in prose
             auto_squash_on_mutation = true,
-            continuation_prompt = "check maybe you stuck or what maybe command invalid, dont forget optimize context sometime",
             -- Commands exempt from dedup. Patterns ending with '*' are treated as prefix wildcards
             -- (e.g., "mcp_browser_*" exempts all mcp_browser_* variants like mcp_browser_go_to, mcp_browser_click, etc.)
             -- "shell*" exempts all shell:* commands (shell:ls, shell:npm run build, etc.)
@@ -126,7 +130,8 @@ function M.get()
     cfg.PIPELINE_SETTINGS = {
         MAX_TURNS = 420,
         ABORT_ON_FATAL = true,
-        CONTEXT_INJECTION_MODE = "separate_message" -- "separate_message" or "append_to_last_user"
+        CONTEXT_INJECTION_MODE = "separate_message", -- "separate_message" or "append_to_last_user"
+        SHELL_SECURITY = "auto_approve",  -- "auto_approve" | "prompt" | "auto_deny"
     }
 
     cfg.HANDOFF = {
@@ -154,6 +159,10 @@ function M.get()
         threshold = 3,           -- Number of consecutive failures before triggering
         cooldown_turns = 5,      -- Number of turns to wait before retrying the failed tool
         warning_message = true,  -- Whether to inject a warning message to the agent
+    }
+    -- [MSV6:episode-groups] non-MCP episode toolsets (entry tool opts in via manifest.ms.episode_group)
+    cfg.EPISODE_GROUPS = {
+        research = { tools = { "search", "read_file", "read_chunk", "outline" } },
     }
     cfg.TASKS = {}
 
@@ -186,28 +195,19 @@ function M.get()
         -- Images are sorted newest-first; oldest are dropped when budget is exceeded.
         -- Reduced to 4MB since compressed images are significantly smaller than originals.
         max_images_base64_bytes = 4 * 1024 * 1024,
-        -- auto_purge_after_turn: When true, M.purge_images() is called after each turn,
-        -- clearing ctx.images, ctx.images_loaded, and ctx.last_sent_image_hashes.
-        -- Default false preserves visual context across turns for continuity.
-        -- For manual purge, call M.purge_images().
-        auto_purge_after_turn = false,
         -- max_image_age_hours: Images older than this (checked via stat mtime in load_images())
         -- are silently skipped during directory scan. Default 168 hours (7 days).
         -- Prevents loading stale screenshots no longer relevant to the current task.
         max_image_age_hours = 168,
-        -- tokens_per_base64_byte: NOTE — this coefficient is currently UNUSED for actual
-        -- token estimation. Actual estimation in inject_images_into_messages() uses the
-        -- OpenAI tile-based model:
-        --   low-res (short side < 768px, both sides <= 2048px) = 85 tokens flat
-        --   high-res = 85 + 170 * num_512x512_tiles (capped at 4x4 = 16 tiles)
-        -- This field exists as a fallback/reserved parameter for future use.
-        tokens_per_base64_byte = 0.004,
         -- max_image_dimension: Maximum pixel dimension for the longest side during compression.
         -- Passed to compress_image() as max_dim. Images exceeding this on any axis are
-        -- resized via ffmpeg (primary) or ImageMagick (fallback). Quality is hardcoded at 60.
+        -- resized via ffmpeg (primary) or ImageMagick (fallback). Quality controlled by compression_quality field.
         -- Files < 200KB or already within bounds are skipped. Value 512px chosen for
         -- aggressive token economy (Option A).
         max_image_dimension = 1024,
+        -- compression_quality: JPEG quality (1-100) used during image compression.
+        -- Passed to compress_image() as the quality parameter. Higher = better quality, larger file.
+        compression_quality = 85,
     }
 
     -- Source .env file early to populate cache for AGENT_DEFAULTS
@@ -299,7 +299,6 @@ function M.get()
               "explore_tree",
               "shell",
               "delegate_plan",
-              "task_complete",
               "outline",
               "pin",
               "unpin",
@@ -314,8 +313,8 @@ function M.get()
             is_reasoning = false,
             model = resolve_env("LLM_MODEL", "local_model"),
             params = utils.deep_merge(BASE_PARAMS, SAMPLERS.ENGINEERING),
-            use_selective_multi_stage = true,
-            multi_stage_tools = { "create_file", "patch" },
+            use_selective_multi_stage = false,
+            multi_stage_tools = {},
             prompt_file = "prompts/coder.md",
             allowed_tools = {
               "search",

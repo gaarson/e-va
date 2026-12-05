@@ -19,6 +19,7 @@ local turn_module = require("agent.turn")
 local pipeline_module = require("agent.pipeline")
 local task_module = require("agent.task")
 local bootstrap_module = require("agent.bootstrap")
+local dispatch_module = require("agent.dispatch")
 
 local agent_home = os.getenv("AGENT_HOME") or "."
 local project_root = os.getenv("PROJECT_ROOT") or "."
@@ -27,7 +28,15 @@ local project_root = os.getenv("PROJECT_ROOT") or "."
 -- 1. Load Config
 local config = assert(config_loader.load_config(agent_home, project_root, utils), "CRITICAL: Could not load config")
 -- 1.2 Startup Diagnostics
-ui.diagnostics.print_startup_diagnostics(config)
+local _env = {
+    AGENT_HOME = os.getenv("AGENT_HOME"),
+    PROJECT_ROOT = os.getenv("PROJECT_ROOT"),
+    EVA_STATUS_PORT = os.getenv("EVA_STATUS_PORT"),
+    LLM_BASE_URL = os.getenv("LLM_BASE_URL"),
+    LLM_MODEL = os.getenv("LLM_MODEL"),
+    LLM_API_KEY = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY"),
+}
+ui.diagnostics.print_startup_diagnostics(config, _env)
 -- 1.5 Start Observability (Status Server + JSON Logger)
 local status_port = tonumber(os.getenv("EVA_STATUS_PORT")) or 8080
 status_server.start(status_port)
@@ -43,7 +52,7 @@ local function print_crash_report(code)
     ui.crash_report.print_crash_report(code, st)
 end
 os.exit = function(code)
-    print_crash_report(code)
+    if code ~= 0 then print_crash_report(code) end -- [MSV6:exit-report]
     status_server.stop()
     json_logger.flush()
     orig_exit(code)
@@ -90,6 +99,16 @@ if parsed.is_debug then
 end
 -- 6. Handle Pipe Mode (Must be before session restoration)
 if parsed.is_pipe then
+    -- [MSV4:pipe-mode] interactive stages would consume stdin; convert to pipe mode
+    for _, s in ipairs(config.PIPELINE or {}) do
+        if s.mode == "interactive" then
+            logger.info("[PIPE] Converting interactive stage '" .. tostring(s.stage) .. "' to pipe mode.")
+            s.mode = "pipe"
+        end
+    end
+    local sec_mode = (config.PIPELINE_SETTINGS and config.PIPELINE_SETTINGS.SHELL_SECURITY) or "auto_approve"
+    require("ui.security_prompt").set_non_tty_mode(sec_mode)
+    logger.info("[PIPE] Shell security mode: " .. sec_mode)
     status_server.update_status({agent_name="PIPE", current_turn=0, current_stage="pipe_mode", stage_index=0, total_stages=0, state="running"})
     task_module.run_pipe_mode(ctx, config, utils, logger, pipeline_module.execute_pipeline, turn_module.run_agent_turn, STATE_FILE)
     status_server.update_status({state="idle"})
@@ -98,7 +117,7 @@ end
 -- 7. Load Instruction from task.txt if not provided
 local instruction = parsed.instruction
 
-if not instruction then
+if not instruction and not (ctx.config.TASKS and #ctx.config.TASKS > 0) then
     local task_path = config.PROJECT_ROOT .. '/.e-va-conf/task.txt'
     local task_content = utils.read_file_range(task_path)
 
@@ -113,62 +132,23 @@ end
 local restored = state_mgr.restore_session(STATE_FILE, ctx, utils)
 
 
--- 8. Helper: resolve task instruction for batch tasks
-
-local function resolve_task_instruction(task, cfg, u, l)
-    local instr = task.instruction
-
-    if task.instruction_file then
-        local instr_path = cfg.PROJECT_ROOT .. "/.e-va-conf/" .. task.instruction_file
-        local file_content = u.read_file_range(instr_path)
-
-        if file_content then
-            instr = u.trim(file_content)
-            task.instruction = instr
-        else
-
-            l.error("IO_ERROR: Could not read instruction_file at " .. instr_path)
-            return nil, "Missing instruction_file mapping"
-        end
-
-    end
-
-    return instr, nil
-end
-
-
--- 9. Dispatch to correct mode
-
+-- 8. Dispatch to correct mode
 
 if not restored then
-    if parsed.is_bootstrap then
-        -- Bootstrap Mode
+    local tasks_count = config.TASKS and #config.TASKS or 0
+    local mode = dispatch_module.determine_mode({
+        instruction = instruction,
+        target_agent = parsed.target_agent,
+        is_bootstrap = parsed.is_bootstrap,
+        tasks_count = tasks_count,
+    })
+
+    if mode == "bootstrap" then
         bootstrap_module.run_bootstrap(config, ctx, logger, pipeline_module.execute_pipeline, turn_module.run_agent_turn, STATE_FILE)
-    elseif instruction or parsed.target_agent then
-        -- Single Task Mode
+    elseif mode == "single_task" then
         task_module.setup_and_run_task(parsed.start_file, instruction, nil, ctx, config, utils, logger, pipeline_module.execute_pipeline, turn_module.run_agent_turn, STATE_FILE)
-    elseif ctx.config.TASKS and #ctx.config.TASKS > 0 then
-        -- Batch Task Mode
-        logger.info(string.format("Batch processing initiated. Found %d tasks.", #ctx.config.TASKS))
-        for i, task in ipairs(ctx.config.TASKS) do
-            local instr, err = resolve_task_instruction(task, config, utils, logger)
-            if err then
-                logger.error(err)
-                instr = "FATAL_MISSING_FILE"
-            end
-            ui.progress.batch_task_header(i, #ctx.config.TASKS, task.file or "Global Context")
-            local status, e = pcall(function()
-                task_module.setup_and_run_task(task.file, instr, task.max_turns, ctx, config, utils, logger, pipeline_module.execute_pipeline, turn_module.run_agent_turn, STATE_FILE)
-            end)
-            if not status then
-                logger.error("Task failed fatally: " .. tostring(e))
-                if config.PIPELINE_SETTINGS and config.PIPELINE_SETTINGS.ABORT_ON_FATAL then
-                    ui.printer.line("\n[SYSTEM] Aborting batch execution due to fatal error in task " .. i)
-                    os.exit(1)
-                end
-            end
-            ui.printer.line(string.format("\n=== FINISHED TASK [%d/%d] ===", i, #ctx.config.TASKS))
-        end
+    elseif mode == "batch" then
+        dispatch_module.run_batch_tasks(ctx, config, utils, logger, ui, task_module, pipeline_module, turn_module, STATE_FILE)
     else
         ui.printer.line("Usage: eva [file] \"<instruction>\" OR define TASKS in .e-va-conf/config.lua")
         os.exit(1)

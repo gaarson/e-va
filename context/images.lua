@@ -21,7 +21,9 @@ function M.load_images(ctx, dir_path)
     end
     local socket = require("socket")
     local t_load = socket.gettime()
-    local raw_images = utils.load_images_from_dir(dir_path)
+    local max_dim = (ctx.config.IMAGE_CONFIG and ctx.config.IMAGE_CONFIG.max_image_dimension) or 1024
+    local quality = (ctx.config.IMAGE_CONFIG and ctx.config.IMAGE_CONFIG.compression_quality) or 85
+    local raw_images = utils.load_images_from_dir(dir_path, max_dim, quality)
     logger.info(string.format("[IMAGE DIAG] Loaded %d raw images from dir", #raw_images))
     -- Attach dimensions to each image for accurate token estimation
     for _, img in ipairs(raw_images) do
@@ -116,16 +118,16 @@ function M.trim_images(ctx, max_count, max_total_bytes)
             ctx.images = trimmed
         end
     end
-    -- Phase 2: Trim oldest images (first in array = oldest) to fit count budget
+    -- Phase 2: Trim oldest images (last in array = oldest, since sorted newest-first) to fit count budget
     while #ctx.images > max_count do
-        local removed = table.remove(ctx.images, 1)  -- remove oldest (head)
+        local removed = table.remove(ctx.images)  -- remove oldest (tail)
         logger.info(string.format("[IMAGE] trim_images: removed oldest image (hash=%s) to fit count cap %d", removed.hash or "nil", max_count))
     end
     -- Phase 3: Trim oldest images to fit byte budget
     local total_b64 = 0
     for _, img in ipairs(ctx.images) do total_b64 = total_b64 + #(img.base64_data or "") end
     while total_b64 > max_total_bytes and #ctx.images > 0 do
-        local removed = table.remove(ctx.images, 1)  -- remove oldest
+        local removed = table.remove(ctx.images)  -- remove oldest (tail)
         total_b64 = total_b64 - #(removed.base64_data or "")
         logger.info(string.format("[IMAGE] trim_images: removed oldest image (hash=%s, %d bytes) to fit byte budget %d", removed.hash or "nil", #(removed.base64_data or ""), max_total_bytes))
     end
@@ -135,29 +137,31 @@ end
 -- ADD IMAGE
 -- ============================================================================
 function M.add_image(ctx, base64_data, mime_type)
-    if not base64_data or base64_data == "" then return end
+    if not base64_data or base64_data == "" then return false end
     mime_type = mime_type or "image/png"
+    ctx.images = ctx.images or {}
+    -- [MSV6:image-dedup] hash first; identical image already queued => idempotent success
+    local len = #base64_data
+    local hash = utils._compute_image_hash(base64_data)
+    for _, img in ipairs(ctx.images) do
+        if img.hash == hash then return true end
+    end
     local max_imgs = (ctx.config.IMAGE_CONFIG and ctx.config.IMAGE_CONFIG.max_images_per_turn) or 10
     if #ctx.images >= max_imgs then
         logger.warn(string.format("[IMAGE] Image cap reached (%d). Rejecting new image.", max_imgs))
-        return
+        return false
     end
-    -- Compute inline hash for deduplication (sampled: first 256 bytes + every 64th byte)
-    local socket = require("socket")
-    local t_hash = socket.gettime()
-    local sum = 0
-    local len = #base64_data
-    local step = 64
-    for i = 1, len do
-        if i <= 256 or i % step == 0 then
-            sum = (sum + string.byte(base64_data, i)) % 4294967295
-        end
+    -- [MSV6:image-budget] inline images must respect the same byte budget as directory loads
+    local max_bytes = (ctx.config.IMAGE_CONFIG and ctx.config.IMAGE_CONFIG.max_images_base64_bytes) or (4 * 1024 * 1024)
+    local total = 0
+    for _, img in ipairs(ctx.images) do total = total + #(img.base64_data or "") end
+    if total + len > max_bytes then
+        logger.warn(string.format("[IMAGE] Byte budget exceeded (%d + %d > %d). Rejecting new image.", total, len, max_bytes))
+        return false
     end
-    local hash = string.format("%08x_%d", sum, len)
-    local hash_elapsed = socket.gettime() - t_hash
-    logger.info(string.format("[IMAGE DIAG] add_image hash: b64_len=%d, hash=%s, time=%.4fs", len, hash, hash_elapsed))
     table.insert(ctx.images, { base64_data = base64_data, mime_type = mime_type, hash = hash })
     ctx.images_loaded = true
+    return true -- [MSV6:image-dedup]
 end
 
 
@@ -198,9 +202,9 @@ end
 
 -- ============================================================================
 
-function M.inject_images_into_messages(ctx, messages, tokens_per_byte)
+function M.inject_images_into_messages(ctx, messages)
     if not ctx.images_loaded or #ctx.images == 0 then
-        return messages, 0
+        return messages, 0, {}
     end
 
     -- Filter out images already sent (dedup by hash)
@@ -212,8 +216,19 @@ function M.inject_images_into_messages(ctx, messages, tokens_per_byte)
         end
     end
 
+    -- [MSV6:image-budget] enforce byte budget at injection too (inline images bypass load_images)
+    do
+        local max_bytes = (ctx.config.IMAGE_CONFIG and ctx.config.IMAGE_CONFIG.max_images_base64_bytes) or (4 * 1024 * 1024)
+        local budgeted, total = {}, 0
+        for _, img in ipairs(new_images) do
+            local sz = #(img.base64_data or "")
+            if total + sz <= max_bytes then budgeted[#budgeted + 1] = img; total = total + sz
+            else logger.warn(string.format("[IMAGE] inject: dropping image (%d bytes) over budget %d", sz, max_bytes)) end
+        end
+        new_images = budgeted
+    end
     if #new_images == 0 then
-        return messages, 0
+        return messages, 0, {}
     end
     local socket = require("socket")
     local t_inject = socket.gettime()
@@ -231,44 +246,19 @@ function M.inject_images_into_messages(ctx, messages, tokens_per_byte)
         })
     end
 
-    local injected = false
-    for i = #messages, 1, -1 do
-        if messages[i].role == "user" then
-            local content = messages[i].content
-            if type(content) == "table" then
-                -- Already a multi-part array: append image parts
-                for _, img_part in ipairs(formatted_images) do
-                    table.insert(content, img_part)
-                end
-            else
-                -- String content: wrap into multi-part array with text + images
-                messages[i].content = {
-                    { type = "text", text = content },
-                    table.unpack(formatted_images)
-                }
-            end
-            injected = true
-            break
-        end
+    -- [MSV6:kv-images] never rewrite historical messages; append a trailing visual message.
+    -- Post-ack the previous prefix stays byte-identical (no mid-history divergence).
+    do
+        local parts = { { type = "text", text = "[VISUAL CONTEXT: " .. #new_images .. " new image(s) attached]" } }
+        for _, p in ipairs(formatted_images) do parts[#parts + 1] = p end
+        table.insert(messages, { role = "user", content = parts })
     end
-
-    -- EDGE CASE: if no user-role message found, prepend one
-    if not injected then
-        table.insert(messages, 1, {
-            role = "user",
-            content = {
-                { type = "text", text = "[SYSTEM: Images attached]" },
-                table.unpack(formatted_images)
-            }
-        })
-    end
-
-    -- Update last_sent_image_hashes with newly sent images
+    -- [MSV5:image-ack] do NOT mark as sent here; caller marks after a real response
+    local injected_hashes = {}
     for _, img in ipairs(new_images) do
         local h = img.hash or ""
-        if h ~= "" then ctx.last_sent_image_hashes[h] = true end
+        if h ~= "" then table.insert(injected_hashes, h) end
     end
-
     -- Calculate total image tokens using OpenAI tile-based model
     -- Low-res (short side < 768px, both <= 2048px): 85 tokens flat
     -- High-res: 85 + 170 * num_tiles (each tile is 512x512)
@@ -307,7 +297,7 @@ function M.inject_images_into_messages(ctx, messages, tokens_per_byte)
     end
     local inject_elapsed = socket.gettime() - t_inject
     logger.info(string.format("[IMAGE DIAG] inject_images_into_messages completed: %.3fs elapsed", inject_elapsed))
-    return messages, total_image_tokens
+    return messages, total_image_tokens, injected_hashes -- [MSV5:image-ack]
 end
 -- ============================================================================
 -- IMAGE SUMMARY (for agent awareness in recency block)

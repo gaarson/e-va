@@ -249,6 +249,36 @@ VERDICT: REVISE
         assert.falsy(review, "should return nil review")
         assert.truthy(err, "should return error about missing CORRECTION")
     end)
+    it("parse_review extracts PARTIAL_CRITERIA field", function()
+        local ctx = make_mock_ctx()
+        local executor = multi_stage.new(ctx, "test_agent")
+        local review, err = executor:parse_review([[
+<REVIEW>
+VERDICT: PARTIAL
+PARTIAL_CRITERIA:
+- Criteria 1: PASS
+- Criteria 2: PASS
+CORRECTION: Fix criteria 3.
+</REVIEW>
+]])
+        assert.truthy(review, "should parse review")
+        assert.falsy(err, "should have no error")
+        assert.equals(review.verdict, "PARTIAL", "verdict should be PARTIAL")
+        assert.truthy(review.partial_criteria, "partial_criteria should be extracted")
+        assert.truthy(review.partial_criteria:find("Criteria 1", 1, true), "should contain criteria list")
+    end)
+    it("parse_review returns nil partial_criteria for APPROVE verdict", function()
+        local ctx = make_mock_ctx()
+        local executor = multi_stage.new(ctx, "test_agent")
+        local review, err = executor:parse_review([[
+<REVIEW>
+VERDICT: APPROVE
+</REVIEW>
+]])
+        assert.truthy(review, "should parse review")
+        assert.falsy(err, "should have no error")
+        assert.falsy(review.partial_criteria, "APPROVE should have nil partial_criteria")
+    end)
 end)
 -- ============================================================
 -- Tests for multi_stage_executor.lua - Execution Result Handling
@@ -416,7 +446,7 @@ CORRECTION: Fix this
         assert.equals(result.stage, "done", "should force-approve due to token budget")
         assert.truthy(result.forced_approval, "should indicate forced approval")
     end)
-    it("review parse failure with APPROVE inferred auto-approves", function()
+    it("review parse failure triggers constrained retry (not keyword APPROVE)", function()
         local ctx = make_mock_ctx()
         local executor = multi_stage.new(ctx, "test_agent")
         executor.intent = { TOOL = "patch", raw = "GOAL: test\nTOOL: patch" }
@@ -426,9 +456,47 @@ CORRECTION: Fix this
         executor.state = multi_stage.STATES.REVIEWING
         executor.iteration = 1
         local result = executor:feed_response("I APPROVE this change, looks good!")
-        assert.equals(result.stage, "done", "should auto-approve when APPROVE is inferred")
+        assert.equals(result.stage, "review", "unparseable response must trigger constrained retry, not keyword inference")
+        assert.truthy(result.prompt:find("<REVIEW>", 1, true), "retry prompt must enforce <REVIEW> format")
     end)
-    it("review parse failure with REVISE inferred enters revision", function()
+    it("review parse failure with 'cannot approve' triggers constrained retry", function()
+        local ctx = make_mock_ctx()
+        local executor = multi_stage.new(ctx, "test_agent")
+        executor.intent = { TOOL = "patch", raw = "GOAL: test\nTOOL: patch" }
+        executor.intent_raw = executor.intent.raw
+        executor.payload = "payload"
+        executor.last_result = "result"
+        executor.state = multi_stage.STATES.REVIEWING
+        executor.iteration = 1
+        local result = executor:feed_response("I cannot approve this change because the patch is malformed and will break the build.")
+        assert.equals(result.stage, "review", "'cannot approve' must trigger retry, not be inferred as APPROVE")
+    end)
+    it("review parse failure with 'do not approve' triggers constrained retry", function()
+        local ctx = make_mock_ctx()
+        local executor = multi_stage.new(ctx, "test_agent")
+        executor.intent = { TOOL = "patch", raw = "GOAL: test\nTOOL: patch" }
+        executor.intent_raw = executor.intent.raw
+        executor.payload = "payload"
+        executor.last_result = "result"
+        executor.state = multi_stage.STATES.REVIEWING
+        executor.iteration = 1
+        local result = executor:feed_response("Do not approve, the code is broken and introduces a security vulnerability.")
+        assert.equals(result.stage, "review", "'do not approve' must trigger retry, not be inferred as APPROVE")
+    end)
+    it("second review parse failure after retry defaults to REVISE (safe)", function()
+        local ctx = make_mock_ctx()
+        local executor = multi_stage.new(ctx, "test_agent")
+        executor.intent = { TOOL = "patch", raw = "GOAL: test\nTOOL: patch" }
+        executor.intent_raw = executor.intent.raw
+        executor.payload = "payload"
+        executor.last_result = "result"
+        executor.state = multi_stage.STATES.REVIEWING
+        executor.iteration = 1
+        executor._review_retries = 1
+        local result = executor:feed_response("I refuse to APPROVE without more context about the intended behavior.")
+        assert.equals(result.stage, "generate", "after retry exhausted, must default to REVISE (safe)")
+    end)
+    it("review parse failure with unparseable text triggers constrained retry", function()
         local ctx = make_mock_ctx()
         local executor = multi_stage.new(ctx, "test_agent")
         executor.intent = { TOOL = "patch", raw = "GOAL: test\nTOOL: patch" }
@@ -438,7 +506,7 @@ CORRECTION: Fix this
         executor.state = multi_stage.STATES.REVIEWING
         executor.iteration = 1
         local result = executor:feed_response("This needs REVISE, there's an ERROR")
-        assert.equals(result.stage, "generate", "should enter revision when REVISE is inferred")
+        assert.equals(result.stage, "review", "unparseable response must trigger constrained retry")
     end)
     it("reset clears all state", function()
         local ctx = make_mock_ctx()
@@ -451,6 +519,47 @@ CORRECTION: Fix this
         assert.falsy(executor.intent, "intent should be nil")
         assert.falsy(executor.payload, "payload should be nil")
         assert.equals(executor.iteration, 0, "iteration should be 0")
+    end)
+    it("feed_response rejects empty string with error stage", function()
+        local ctx = make_mock_ctx()
+        local executor = multi_stage.new(ctx, "test_agent")
+        executor:start_task("Fix bug", "Context")
+        local result = executor:feed_response("")
+        assert.equals(result.stage, "error", "empty response should return error stage")
+        assert.truthy(result.message:find("Empty", 1, true), "error message should mention Empty")
+    end)
+    it("feed_response rejects nil with error stage", function()
+        local ctx = make_mock_ctx()
+        local executor = multi_stage.new(ctx, "test_agent")
+        executor:start_task("Fix bug", "Context")
+        local result = executor:feed_response(nil)
+        assert.equals(result.stage, "error", "nil response should return error stage")
+    end)
+    it("REVISE verdict stores exactly 1 correction entry", function()
+        local ctx = make_mock_ctx()
+        local executor = multi_stage.new(ctx, "test_agent")
+        executor.intent = { TOOL = "patch", raw = "GOAL: test\nTOOL: patch" }
+        executor.intent_raw = executor.intent.raw
+        executor.payload = "payload"
+        executor.last_result = "result"
+        executor.state = multi_stage.STATES.REVIEWING
+        executor.iteration = 1
+        local result = executor:feed_response("<REVIEW>\nVERDICT: REVISE\nCORRECTION: Fix indentation.\n</REVIEW>")
+        assert.equals(result.stage, "generate", "should enter revision")
+        assert.equals(#executor.corrections, 1, "exactly 1 correction entry expected")
+    end)
+    it("PARTIAL verdict stores exactly 1 correction entry", function()
+        local ctx = make_mock_ctx()
+        local executor = multi_stage.new(ctx, "test_agent")
+        executor.intent = { TOOL = "patch", raw = "GOAL: test\nTOOL: patch" }
+        executor.intent_raw = executor.intent.raw
+        executor.payload = "payload"
+        executor.last_result = "result"
+        executor.state = multi_stage.STATES.REVIEWING
+        executor.iteration = 1
+        local result = executor:feed_response("<REVIEW>\nVERDICT: PARTIAL\nPARTIAL_CRITERIA:\n- C1: PASS\nCORRECTION: Fix remaining.\n</REVIEW>")
+        assert.equals(result.stage, "generate", "should enter revision for partial")
+        assert.equals(#executor.corrections, 1, "exactly 1 correction entry expected")
     end)
 end)
 -- ============================================================
@@ -499,6 +608,19 @@ describe("multi_stage_executor.lua - Prompt Building", function()
         assert.truthy(prompt, "prompt should not be nil")
         -- shell tool has no generate_hint, so no SEARCH/REPLACE should appear
         assert.falsy(prompt:find("SEARCH", 1, true), "shell hint should NOT mention SEARCH")
+    end)
+    it("build_generate_system_context produces deterministic file ordering", function()
+        local ctx = make_mock_ctx()
+        ctx.knowledge_base["zeta/file.lua"] = "local M = {}\nreturn M\n"
+        ctx.knowledge_base["alpha/file.lua"] = "local A = {}\nreturn A\n"
+        ctx.knowledge_base["mid/file.lua"] = "local Mid = {}\nreturn Mid\n"
+        local executor = multi_stage.new(ctx, "test_agent")
+        executor.intent = { TOOL = "patch", raw = "GOAL: fix zeta/file.lua and alpha/file.lua and mid/file.lua\nTOOL: patch" }
+        executor.intent_raw = executor.intent.raw
+        executor.task = "fix zeta/file.lua and alpha/file.lua and mid/file.lua"
+        local result1 = executor:build_generate_system_context()
+        local result2 = executor:build_generate_system_context()
+        assert.equals(result1, result2, "context should be deterministic across calls")
     end)
 end)
 -- ============================================================

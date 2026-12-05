@@ -27,6 +27,38 @@ function M.base64_encode(str)
     end
     return table.concat(out)
 end
+function M.base64_decode(str)
+    if type(str) ~= "string" or #str == 0 then return "" end
+    -- Strip whitespace/newlines
+    str = str:gsub("[%s]", "")
+    local chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    local lookup = {}
+    for i = 1, 64 do
+        lookup[chars:sub(i, i)] = i - 1
+    end
+    local out = {}
+    local len = #str
+    local i = 1
+    while i + 3 <= len do
+        local c1 = lookup[str:sub(i, i)]
+        local c2 = lookup[str:sub(i + 1, i + 1)]
+        local c3 = lookup[str:sub(i + 2, i + 2)]
+        local c4 = lookup[str:sub(i + 3, i + 3)]
+        if c1 == nil or c2 == nil then break end
+        local b1 = (c1 << 2) | (c2 >> 4)
+        local b2 = ((c2 & 0x0F) << 4) | ((c3 or 0) >> 2)
+        local b3 = ((c3 or 0) & 0x03) << 6 | (c4 or 0)
+        if str:sub(i + 2, i + 2) == "=" then
+            table.insert(out, string.char(b1))
+        elseif str:sub(i + 3, i + 3) == "=" then
+            table.insert(out, string.char(b1, b2))
+        else
+            table.insert(out, string.char(b1, b2, b3))
+        end
+        i = i + 4
+    end
+    return table.concat(out)
+end
 function M.escape_json_string(str)
     if type(str) ~= "string" then return tostring(str) end
     str = str:gsub("\\", "\\\\")

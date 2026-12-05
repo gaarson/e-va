@@ -3,6 +3,14 @@ local strings = require("utils.strings")
 local CHUNK_SIZE = 65536
 local MAX_FILE_SIZE = 8192 * 8192
 local M = {}
+function M.file_exists(path)
+    local f = io.open(path, "rb")
+    if f then
+        f:close()
+        return true
+    end
+    return false
+end
 function M.copy_file(src, dest)
     local input, err = io.open(src, "rb")
     if not input then return false, "Src open failed: " .. tostring(err) end
@@ -30,8 +38,10 @@ function M.read_file_range(full_path)
         local head_size = 512 * 1024
         local tail_size = 10 * 1024
         local head = f:read(head_size)
+        if not head then f:close() return nil, "IO Error: cannot read file" end
         f:seek("end", -tail_size)
         local tail = f:read(tail_size)
+        if not tail then f:close() return nil, "IO Error: cannot read file" end
         content = head .. "\n\n...[SNIPPED " .. (size - head_size - tail_size) .. " BYTES]...\n\n" .. tail
     else
         content = f:read("*a")
@@ -117,8 +127,8 @@ end
 function M.cleanup_backups(root_path)
     local safe_root = strings.shell_quote(root_path)
     local cmd = string.format("find %s -type f -name '*.bak' -delete 2>&1", safe_root)
-    local ok = os.execute(cmd)
-    return ok == 0
+    local ok, how, code = os.execute(cmd)
+    return ok and code == 0
 end
 function M.replace_lines(full_path, start_line, end_line, new_code)
     local content, err = M.read_file_range(full_path)

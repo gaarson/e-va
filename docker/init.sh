@@ -83,6 +83,14 @@ for a in "$@"; do
 done
 export EV_ARGS
 
+# 6.5 Keepalive mode: if EVA_KEEPALIVE_CMD is set, exec that command instead of the agent.
+#     Used by orchestration services that need init.sh setup but spawn the agent
+#     separately via docker exec.
+if [ -n "$EVA_KEEPALIVE_CMD" ]; then
+    echo "[INIT] Keepalive mode: $EVA_KEEPALIVE_CMD" >&2
+    exec gosu agentuser /bin/bash -c "exec $EVA_KEEPALIVE_CMD"
+fi
+
 # 7. Сброс привилегий через gosu (Правильно передает SIGTERM/SIGINT)
 # gosu не создает лишних bash-процессов, в отличие от su -c
 exec gosu agentuser /bin/bash -c '

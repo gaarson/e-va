@@ -234,6 +234,7 @@ function M.send_request(profile, messages, options)
         io.stderr:write(string.format("\27[31m  Body (%d bytes): %s\27[0m\n", #err_body, preview))
         io.stderr:write("\27[31m========================================\27[0m\n")
         if status == "400" and context_optimizer.is_context_exceeded(err_body) then
+            dedup._in_flight_requests[req_hash] = nil -- [MSV4:dedup-leak]
             return nil, { type = 'CONTEXT_EXCEEDED', raw = 'HTTP 400', body = err_body }
         end
         dedup._in_flight_requests[req_hash] = nil
@@ -261,7 +262,8 @@ function M.send_request(profile, messages, options)
             local ct = u.completion_tokens or 0
             local ps = u.prompt_tokens_per_sec or 0
             local cs = u.completion_tokens_per_sec or 0
-            logger.info(string.format('[USAGE] Prompt: %d tok, Completion: %d tok, P-Speed: %.1f t/s, C-Speed: %.1f t/s', pt, ct, ps, cs))
+            logger.info(string.format('[USAGE] Prompt: %d tok, Completion: %d tok, P-Speed: %.1f t/s, C-Speed: %.1f t/s, Cached: %s',
+                pt, ct, ps, cs, tostring(u.prompt_tokens_details and u.prompt_tokens_details.cached_tokens)))
         end
         dedup._in_flight_requests[req_hash] = nil
         return response

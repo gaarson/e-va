@@ -375,6 +375,7 @@ return {
     -- SAMPLERS define parameter profiles merged into AGENT_DEFAULTS via utils.deep_merge
     -- ANALYTICAL: Best for Architects (low temp, moderate tokens)
     -- ENGINEERING: Best for Coders (very low temp, high tokens)
+    -- NOTE: define SAMPLERS and BASE_PARAMS as locals BEFORE the return table, never inside it.
     local SAMPLERS = {
         ANALYTICAL = { max_tokens = 16384, temperature = 0.2, top_p = 0.95, repetition_penalty = 1.05 },
         ENGINEERING = { max_tokens = 16384, temperature = 0.1, top_p = 0.95, repetition_penalty = 1.05 }

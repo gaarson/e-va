@@ -10,6 +10,12 @@ local SEARCH_MANIFEST = {
     generate_hint = "",
     review_checks = "",
     intent_guideline = "search: Fast RipGrep text search across codebase.",
+    -- [MSV6:episode-groups] research episode entry point (opt-in via multi_stage_tools)
+    ms = {
+        target = "none", dedup = "none", read_only = true, mutation_domain = "none",
+        policy = { max_steps = 6 }, episode_group = "research",
+        success_criteria = "The gathered information answers the stated question.",
+    },
 }
 local function register(registry)
     registry.register("search", "Fast case-insensitive fixed-string search across codebase (RipGrep). NOT regex. Results truncated at 4000 chars. Repeated identical queries return cached results.", "||| COMMAND |||\nsearch:function_name\n||| END_COMMAND |||\n\nArgs: <query_string>\n- Uses: rg -n -i -C 1 --fixed-strings (case-insensitive, 1 line context, NO regex)\n- Excludes: .git/, .e-va-conf/\n- Output truncated at 4000 characters.\n- Dedup: identical query in same session returns cached result without re-running rg.\n- For regex search, use shell:rg -P 'pattern' <path>", function(args, ctx, agent_name)

@@ -49,6 +49,32 @@ function M.get_manifest(tool_name)
     if not tool then return nil end
     return tool.manifest
 end
+-- [MSV5:classify-single-source] false => failure; nil/true => success; throw => failure.
+-- Signal FAILURE/ERROR always wins. Single source for runner + executor.
+function M.classify_result(tool_name, result)
+    local tool = M.tools[tool_name]
+    local mf = tool and tool.manifest
+    local inp = type(result) == "table" and result or { output = tostring(result or "") }
+    local sig = tostring(inp.signal or "")
+    if sig == "FAILURE" or sig == "ERROR" then return false, "signal=" .. sig end
+    if not (mf and type(mf.classify) == "function") then return true, nil end
+    local pok, verdict, err = pcall(mf.classify, inp)
+    if not pok then return false, "classify hook crashed: " .. tostring(verdict) end
+    if verdict == false then return false, err or "classify=false" end
+    return true, nil
+end
+-- [MSV4:ms-wildcard] exact name, trailing '*' prefix, or '*'
+function M.is_ms_tool(agent_cfg, tool_name)
+    if not agent_cfg or not agent_cfg.multi_stage_tools then return false end
+    for _, t in ipairs(agent_cfg.multi_stage_tools) do
+        if t == tool_name or t == "*" then return true end
+        if t:sub(-1) == "*" then
+            local prefix = t:sub(1, -2)
+            if tool_name:sub(1, #prefix) == prefix then return true end
+        end
+    end
+    return false
+end
 local function is_tool_allowed(agent_cfg, tool_name)
     if not agent_cfg or not agent_cfg.allowed_tools then return false end
     for _, allowed in ipairs(agent_cfg.allowed_tools) do
@@ -79,7 +105,7 @@ function M.execute(action_string, ctx, agent_name)
         return { output = "\n[ERROR]: Unknown command '" .. cmd_name .. "'.", signal = nil }
     end
     if not is_tool_allowed(agent_cfg, cmd_name) then
-        return { output = "\n[SECURITY DENY]: Agent '" .. agent_name .. "' is not authorized to use tool '" .. cmd_name .. "'.", signal = nil }
+        return { output = "\n[SECURITY DENY]: Agent '" .. agent_name .. "' is not authorized to use tool '" .. cmd_name .. "'.", signal = "DENIED" } -- [MSV4:denied-signal]
     end
     -- MCP PARENT: bare call → list all sub-commands
     if tool.is_mcp and cmd_args == "" then
@@ -147,12 +173,7 @@ function M.get_detailed_tool_info(tool_name, agent_cfg)
     agent_cfg = agent_cfg or {}
     local tool = M.tools[tool_name]
     if not tool then return nil end
-    local is_ms = false
-    if agent_cfg.multi_stage_tools then
-        for _, t in ipairs(agent_cfg.multi_stage_tools) do
-            if t == tool_name then is_ms = true; break end
-        end
-    end
+    local is_ms = M.is_ms_tool(agent_cfg, tool_name) -- [MSV4:ms-wildcard]
     local extra = ""
     if is_ms and tool.multi_stage_doc then
         extra = "\n**MULTI-STAGE BEHAVIOR**: " .. tool.multi_stage_doc
@@ -172,8 +193,8 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
     if not allowed_tools or #allowed_tools == 0 then
         return "\n[SYSTEM WARNING]: You have NO tools assigned. You can only analyze context and chat."
     end
-    -- Cache key: based on allowed_tools (mode is always compact now)
-    local cache_key = table.concat(allowed_tools, ",") .. "|compact"
+    -- Cache key: based on allowed_tools + MS tools list [MSV4:ms-wildcard]
+    local cache_key = table.concat(allowed_tools, ",") .. "|compact|" .. table.concat(agent_cfg.multi_stage_tools or {}, ",")
     if M._manifest_cache_key == cache_key and M._manifest_cache[cache_key] then
         return M._manifest_cache[cache_key]
     end
@@ -230,7 +251,7 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
         if item.tool.mcp_parent then
             -- skip
         else
-            local is_ms = multi_stage_tools[item.name] == true
+            local is_ms = M.is_ms_tool(agent_cfg, item.name) -- [MSV4:ms-wildcard]
             local ms_tag = is_ms and " [MS]" or ""
             local mcp_tag = item.tool.is_mcp and " [MCP]" or ""
             table.insert(doc, string.format("- `%s`%s%s: %s", item.name, ms_tag, mcp_tag, item.tool.desc or ""))
@@ -248,9 +269,46 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
     return result
 end
 -- Clear manifest cache (call when tools change)
+-- Clear manifest cache (call when tools change)
 function M.clear_manifest_cache()
-    M._manifest_cache = {}
-    M._manifest_cache_key = nil
+M._manifest_cache = {}
+M._manifest_cache_key = nil
 end
+
+--- Corrective syntax instruction, re-injected when a model emits non-native tool calls.
+-- @param agent_cfg table agent config (allowed_tools / multi_stage_tools)
+-- @param tool_name string|nil tool the model tried to call
+-- @param full boolean also append the complete tool manifest
+function M.get_command_syntax_reminder(agent_cfg, tool_name, full)
+agent_cfg = agent_cfg or {}
+local out = {
+"### REQUIRED COMMAND SYNTAX",
+"||| COMMAND |||",
+"tool_name:arguments",
+"||| END_COMMAND |||",
+"",
+"RULES:",
+"- Markers on their OWN lines. NOTHING after ||| END_COMMAND |||.",
+"- Exactly ONE command per reply.",
+"- NO <tool_call>, NO <function=...>, NO JSON function-calling, NO code fences around the block.",
+"- Arguments start right after the first ':' and are passed verbatim to the tool.",
+}
+local tool = tool_name and M.tools[tool_name]
+if tool then
+out[#out + 1] = ""
+out[#out + 1] = M.get_detailed_tool_info(tool_name, agent_cfg)
+if not is_tool_allowed(agent_cfg, tool_name) then
+out[#out + 1] = string.format(
+"NOTE: '%s' is NOT in your allowed_tools. Pick an allowed tool instead.", tool_name)
+end
+end
+if full or not tool then
+out[#out + 1] = ""
+out[#out + 1] = M.generate_tool_manifest(agent_cfg.allowed_tools, agent_cfg)
+end
+return table.concat(out, "\n")
+end
+
 M.is_tool_allowed = is_tool_allowed
+
 return M

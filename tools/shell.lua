@@ -84,9 +84,9 @@ local function register(registry)
             local allowed, reason = ui.security_prompt.confirm_execution(agent_name, cmd)
             if not allowed then
                 if reason == "denied" then
-                    return { output = "\n[SYSTEM]: Command execution DENIED by user." }
+                    return { output = "\n[SYSTEM]: Command execution DENIED by user.", signal = "DENIED" } -- [MSV4:denied-signal]
                 end
-                return { output = string.format("\n[SYSTEM]: Command execution DENIED. Reason: %s", reason) }
+                return { output = string.format("\n[SYSTEM]: Command execution DENIED. Reason: %s", reason), signal = "DENIED" } -- [MSV4:denied-signal]
             end
             if interactive then
                 -- Start interactive session
@@ -115,19 +115,20 @@ local function register(registry)
             ui.printer.line(string.format("\n[SYSTEM: Executing '%s']", cmd))
             local tmp_file = os.tmpname()
             local exit_file = tmp_file .. ".exit_code"
+            local pid_file = tmp_file .. ".pid"
             local tmp_script = os.tmpname() .. ".sh"
             local sf = io.open(tmp_script, "w")
             if sf then sf:write("#!/bin/sh\n" .. cmd); sf:close() end
             local shell_timeout = (ctx.config and ctx.config.LIMITS and ctx.config.LIMITS.SHELL_TIMEOUT) or 60
             local wrapper_script = string.format(
-                "timeout %d sh '%s' > '%s' 2>&1; echo $? > '%s'",
-                shell_timeout, tmp_script, tmp_file, exit_file
+                "echo $$ > '%s'; timeout %d sh '%s' > '%s' 2>&1; echo $? > '%s'",
+                pid_file, shell_timeout, tmp_script, tmp_file, exit_file
             )
             os.execute(wrapper_script .. " &")
             local output_chunks = {}
             local last_pos = 0
             local exit_code = nil
-            local POLL_TIMEOUT = 90
+            local POLL_TIMEOUT = shell_timeout + 10
             local poll_start = os.time()
             while true do
                 local f = io.open(tmp_file, "rb")
@@ -153,6 +154,16 @@ local function register(registry)
                 end
                 if os.time() - poll_start > POLL_TIMEOUT then
                     ui.printer.line("\n[SYSTEM WARNING: Polling timeout exceeded.]")
+                    -- Kill the background process group to prevent orphaned writers
+                    local pf = io.open(pid_file, "r")
+                    if pf then
+                        local pid_str = pf:read("*a")
+                        pf:close()
+                        local pid = tonumber(utils.trim(pid_str or ""))
+                        if pid then
+                            os.execute(string.format("kill -TERM %d 2>/dev/null", pid))
+                        end
+                    end
                     break
                 end
                 os.execute("sleep 0.1")
@@ -160,6 +171,7 @@ local function register(registry)
             ui.printer.line("\n[SYSTEM: Execution finished]")
             os.remove(tmp_file)
             os.remove(exit_file)
+            os.remove(pid_file)
             os.remove(tmp_script)
             local res = table.concat(output_chunks)
             if #res == 0 then
@@ -167,9 +179,20 @@ local function register(registry)
             end
             res = truncate_output(res)
             local output = "\n[SHELL STDOUT/STDERR]:\n" .. res
+            local signal = nil
+            if exit_code == nil or exit_code == 124 then
+                signal = "TIMEOUT"
+                output = output .. "\n\n[SYSTEM: TIMEOUT] Command did not complete within the allowed time. The process has been terminated."
+            elseif exit_code ~= 0 then
+                signal = "FAILURE"
+            end
             ctx.test_failures = ctx.test_failures or 0
-            if cmd:match("test") or cmd:match("make") or cmd:match("check") or cmd:match("build") then
-                if res:match("[Ee]rror") or res:match("[Ff]ail") or res:match("command not found") or (exit_code and exit_code ~= 0) then
+            local is_test_cmd = cmd:match("%f[%w]test%f[%W]") or cmd:match("^test%s")
+                or cmd:match("%f[%w]make%f[%W]") or cmd:match("^make%s")
+                or cmd:match("%f[%w]check%f[%W]") or cmd:match("^check%s")
+                or cmd:match("%f[%w]build%f[%W]") or cmd:match("^build%s")
+            if is_test_cmd then
+                if exit_code and exit_code ~= 0 then
                     ctx.test_failures = ctx.test_failures + 1
                     if ctx.test_failures >= 3 then
                         output = output .. "\n\n[CIRCUIT BREAKER TRIGGERED]: You have failed this shell validation 3 times in a row. STOP BLIND PATCHING. Read the actual error and use read_chunk to verify the source code before trying again."
@@ -179,7 +202,9 @@ local function register(registry)
                     ctx.test_failures = 0
                 end
             end
-            return { output = output }
+            local result = { output = output }
+            if signal then result.signal = signal end
+            return result
         end,
         nil, SHELL_MANIFEST)
 end

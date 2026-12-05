@@ -6,6 +6,18 @@ local M = {}
 local function sanitize_payload(raw)
     if not raw then return "" end
     local s = utils.trim(raw)
+    -- [MSV6:thinking-strip] worker tail echoes <thinking>; models may imitate it in payloads
+    for _, tag in ipairs({ "thinking", "think" }) do
+        local open_t, close_t = "<" .. tag .. ">", "</" .. tag .. ">"
+        while true do
+            local s0 = s:find(open_t, 1, true)
+            if not s0 then break end
+            local e0 = s:find(close_t, s0 + #open_t, true)
+            if not e0 then break end
+            s = s:sub(1, s0 - 1) .. s:sub(e0 + #close_t)
+        end
+    end
+    s = utils.trim(s)
     local original_len = #s
     -- Strip markdown fences
     s = s:gsub("^%s*```[%w%-]*\n?", "")
@@ -48,7 +60,8 @@ local function validate_payload(tool_name, payload)
     -- Try manifest-based validation first
     local tool = registry.tools[tool_name]
     if tool and tool.manifest and tool.manifest.validate_payload then
-        local ok, err = tool.manifest.validate_payload(payload)
+        local pok, ok, err = pcall(tool.manifest.validate_payload, payload) -- [MSV5:hook-hardening]
+        if not pok then return false, "validate_payload hook crashed: " .. tostring(ok) end
         if not ok then
             -- Enhance error with meta-reasoning detection to guide LLM on retry
             local first_line = payload:match("^[^\r\n]+") or ""
@@ -61,7 +74,8 @@ local function validate_payload(tool_name, payload)
     end
     -- Guard: reject payloads that look like tool invocation strings (e.g. "create_file:path/to/file")
     -- This happens when the LLM outputs command format instead of raw content
-    if #payload < 200 and payload:match("^[%w_]+:%S+$") and not payload:find("\n") then
+    local inv_prefix = payload:match("^([%w_]+):") -- [MSV6:guard-registered]
+    if #payload < 200 and inv_prefix and registry.tools[inv_prefix] and payload:match("^[%w_]+:%S+$") and not payload:find("\n") then
         return false, "Payload looks like a tool invocation string ('" .. payload:sub(1, 80) .. "'), not actual content. Generate stage must output RAW file content only."
     end
     return true, nil
@@ -126,7 +140,9 @@ local function estimate_complexity(tool_name, payload_hint, file_path)
     -- Try manifest-based complexity estimation first
     local tool = registry.tools[tool_name]
     if tool and tool.manifest and tool.manifest.estimate_complexity then
-        return tool.manifest.estimate_complexity(tool_name, payload_hint, file_path)
+        local cok, cres = pcall(tool.manifest.estimate_complexity, tool_name, payload_hint, file_path) -- [MSV5:hook-hardening]
+        if cok and (cres == "simple" or cres == "complex") then return cres end
+        return "complex"
     end
     -- Fallback heuristic logic
     -- (b) delegate_plan and shell are always complex
@@ -145,7 +161,7 @@ local function estimate_complexity(tool_name, payload_hint, file_path)
     local is_simple_ext = false
     if file_path then
         for _, ext in ipairs(simple_extensions) do
-            if file_path:match(ext .. "$") then
+            if file_path:sub(-#ext) == ext then -- [MSV6:ext-literal]
                 is_simple_ext = true
                 break
             end

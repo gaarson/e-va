@@ -68,7 +68,9 @@ local function init(provided_config)
                         tool.description or "MCP sub-command",
                         usage_doc,
                         function(args_string, ctx, agent_name)
-                            local res = mcp.execute_tool(proc, tool.name, args_string)
+                            local res = mcp.execute_tool(proc, tool.name, args_string, ctx, srv_name)
+                            -- [MSV6:image-ownership] lanes own queueing: direct lane = command_flow, MS lane = runner.
+                            -- Wrapper only RETURNS res.images; queueing here caused double-insertion in MS episodes.
                             if res and res.output then
                                 local max_tokens = (ctx.config.LIMITS and ctx.config.LIMITS.MCP_MAX_OUTPUT_TOKENS) or 4000
                                 local token_count = ctx:estimate_tokens(res.output)
@@ -86,7 +88,21 @@ local function init(provided_config)
                             end
                             return res
                         end,
-                        nil, nil, false,
+                        nil, (function()
+                          -- [MSV3:mcp-observe] optional post-action observation per server (config.MCP_OBSERVE)
+                          local child_manifest = mcp.build_manifest(tool, ((config.MCP_POLICY or {})[srv_name] or {})[tool.name]) -- [MSV4:mcp-policy]
+                          local obs_cfg = (config.MCP_OBSERVE or {})[srv_name]
+                          if obs_cfg and obs_cfg.tool and not (child_manifest.ms and child_manifest.ms.read_only) then
+                            local obs_tool, obs_args = obs_cfg.tool, obs_cfg.args or "{}"
+                            child_manifest.ms = child_manifest.ms or {}
+                            child_manifest.ms.observe = function(octx, result)
+                              local ok2, ores = pcall(mcp.execute_tool, proc, obs_tool, obs_args, octx, srv_name)
+                              if not ok2 or type(ores) ~= "table" then return nil end
+                              return { text = ores.output or "", images = ores.images }
+                            end
+                          end
+                          return child_manifest
+                        end)(), false,
                         { mcp_parent = "mcp_" .. srv_name }
                     )
                 end

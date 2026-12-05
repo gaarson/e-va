@@ -26,15 +26,6 @@ LUA_VERSION=$(lua -v 2>&1 | awk '{print $2}' | cut -d. -f1,2)
 # Include all subdirectory modules so tests in __tests__ subdirs can require() parent modules
 export LUA_PATH="$PROJECT_ROOT/?.lua;$PROJECT_ROOT/?/init.lua;$PROJECT_ROOT/tools/?.lua;$PROJECT_ROOT/tools/?/init.lua;$PROJECT_ROOT/agent/?.lua;$PROJECT_ROOT/agent/?/init.lua;$PROJECT_ROOT/context_compressor/?.lua;$PROJECT_ROOT/context_compressor/?/init.lua;$PROJECT_ROOT/utils/?.lua;$PROJECT_ROOT/utils/?/init.lua;$PROJECT_ROOT/multi_stage_executor/?.lua;$PROJECT_ROOT/multi_stage_executor/?/init.lua;$PROJECT_ROOT/patcher/?.lua;$PROJECT_ROOT/patcher/?/init.lua;$PROJECT_ROOT/lua_modules/share/lua/${LUA_VERSION}/?.lua;$PROJECT_ROOT/lua_modules/share/lua/${LUA_VERSION}/?/init.lua;;"
 export LUA_CPATH="$PROJECT_ROOT/?.so;$PROJECT_ROOT/lua_modules/lib/lua/${LUA_VERSION}/?.so;;"
-# Helper: classify a test file as busted-style or standalone
-classify_test() {
-  local file="$1"
-  if grep -q 'describe(' "$file" 2>/dev/null; then
-    echo "busted"
-  else
-    echo "standalone"
-  fi
-}
 # Reset coverage stats to avoid stale entries from previous runs
 rm -f luacov.stats.out luacov.report.out
 echo ">>> Running tests with coverage..."
@@ -46,75 +37,27 @@ if [ $# -eq 0 ]; then
     echo ">>> No test files found in __tests/ directories."
     exit 1
   fi
-  BUSTED_FILES=""
-  STANDALONE_FILES=""
   echo ">>> Discovered test files:"
   echo "$TEST_FILES"
   echo ""
-  # Classify each test file
-  for f in $TEST_FILES; do
-    type=$(classify_test "$f")
-    if [ "$type" = "busted" ]; then
-      BUSTED_FILES="$BUSTED_FILES $f"
-    else
-      STANDALONE_FILES="$STANDALONE_FILES $f"
-    fi
-  done
-  # Run busted-style tests
-  if [ -n "$BUSTED_FILES" ]; then
-    echo ">>> Running busted-style tests:"
-    echo "$BUSTED_FILES"
-    echo ""
-    LUA_INIT="dofile('$PROJECT_ROOT/test_shim.lua')" \
-      ./lua_modules/bin/busted --coverage $BUSTED_FILES
-    BUSTED_STATUS=$?
-    if [ $BUSTED_STATUS -ne 0 ]; then
-      OVERALL_STATUS=$BUSTED_STATUS
-    fi
-    echo ""
-  fi
-  # Run standalone tests individually
-  if [ -n "$STANDALONE_FILES" ]; then
-    echo ">>> Running standalone tests:"
-    for f in $STANDALONE_FILES; do
-      echo "  Running: $f"
-      lua "$f"
-      STATUS=$?
-      if [ $STATUS -ne 0 ]; then
-        echo "  FAILED: $f (exit code $STATUS)"
-        OVERALL_STATUS=$STATUS
-      else
-        echo "  PASSED: $f"
-      fi
-      echo ""
-    done
-  fi
+  LUA_INIT="dofile('$PROJECT_ROOT/test_shim.lua')" \
+    ./lua_modules/bin/busted --coverage $TEST_FILES
+  OVERALL_STATUS=$?
 else
-  # Args provided: run each arg according to its type
+  # Args provided: run each arg through busted
   for arg in "$@"; do
     if [ -f "$arg" ]; then
-      type=$(classify_test "$arg")
-      if [ "$type" = "busted" ]; then
-        echo ">>> Running busted-style test: $arg"
-        LUA_INIT="dofile('$PROJECT_ROOT/test_shim.lua')" \
-          ./lua_modules/bin/busted --coverage "$arg"
-        STATUS=$?
-      else
-        echo ">>> Running standalone test: $arg"
-        lua "$arg"
-        STATUS=$?
-      fi
-      if [ $STATUS -ne 0 ]; then
-        OVERALL_STATUS=$STATUS
-      fi
-      else
-        echo ">>> Running busted with arg: $arg"
-        LUA_INIT="dofile('$PROJECT_ROOT/test_shim.lua')" \
-          ./lua_modules/bin/busted --pattern='test_.*' --coverage "$arg"
-        STATUS=$?
-        if [ $STATUS -ne 0 ]; then
-        OVERALL_STATUS=$STATUS
-      fi
+      echo ">>> Running busted test: $arg"
+      LUA_INIT="dofile('$PROJECT_ROOT/test_shim.lua')" \
+        ./lua_modules/bin/busted --coverage "$arg"
+    else
+      echo ">>> Running busted with pattern: $arg"
+      LUA_INIT="dofile('$PROJECT_ROOT/test_shim.lua')" \
+        ./lua_modules/bin/busted --pattern='test_.*' --coverage "$arg"
+    fi
+    STATUS=$?
+    if [ $STATUS -ne 0 ]; then
+      OVERALL_STATUS=$STATUS
     fi
   done
 fi
