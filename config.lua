@@ -116,12 +116,12 @@ function M.get()
         model_profiles = {
             reasoning = {
                 context_injection = { mode = "separate_message" },
-                command_flow = { strict_parsing = true, max_retries = 5 },
+                command_flow = { max_retries = 5 },
                 storage = { squash_threshold_tokens = 90000 }
             },
             coding = {
                 context_injection = { mode = "append_to_last_user", max_recency_tokens = 50000 },
-                command_flow = { auto_squash_on_mutation = true, reinforcement_interval = 3 },
+                command_flow = { auto_squash_on_mutation = true },
                 storage = { max_history_tokens = 40000 }
             }
         }
