@@ -89,6 +89,16 @@ function M.get()
             search_digest_enabled = true,
             max_recency_tokens = 20000,
             max_search_digest_tokens = 20000,
+            -- [MSV5:reasoning-echo] Replay the agent's OWN previous chain-of-thought into the
+            -- recency block so it continues instead of re-deriving. Values mirror the defaults in
+            -- context/config.lua (M.DEFAULT_CONFIG.context_injection.reasoning_echo); this table is
+            -- merged over those defaults key-by-key, so keep them in sync if you change behavior.
+            reasoning_echo = {
+                enabled = true,      -- false disables injection entirely (no <your_previous_reasoning> block)
+                max_thoughts = 1,    -- how many recent thoughts are replayed (newest first)
+                max_chars = false,    -- per-thought cap; longer text is utf8_safe_truncate'd + "...[truncated]"
+                max_turn_age = 3,    -- freshness window in turns; older thoughts are skipped
+            },
         },
         compression = {
             max_tool_output_bytes = 131072,

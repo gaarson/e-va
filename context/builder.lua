@@ -135,31 +135,6 @@ function M.get_recency_block(ctx, already_present_paths)
     if img_summary ~= '' then
         table.insert(parts, '[VISUAL CONTEXT]\n' .. img_summary)
     end
-    -- [MSV5:reasoning-echo] the agent's OWN previous reasoning: continue, don't re-derive
-    local rcfg = (ctx.flow_config.context_injection or {}).reasoning_echo or {}
-    if rcfg.enabled ~= false and ctx.thoughts and #ctx.thoughts > 0 then
-        local max_n = rcfg.max_thoughts or 1
-        local max_c = rcfg.max_chars or 1500
-        local max_age = rcfg.max_turn_age or 3
-        local picked = {}
-        for i = #ctx.thoughts, 1, -1 do
-            local th = ctx.thoughts[i]
-            local fresh = (not th.turn) or (not ctx.current_turn) or (ctx.current_turn - th.turn <= max_age)
-            local mine = (not th.agent) or (th.agent == ctx._current_agent)
-            if th.content and fresh and mine then
-                local c = th.content
-                if #c > max_c then c = utils.utf8_safe_truncate(c, max_c) .. "...[truncated]" end
-                table.insert(picked, 1, string.format("(turn %s) %s", tostring(th.turn or "?"), c))
-                if #picked >= max_n then break end
-            end
-        end
-        if #picked > 0 then
-            table.insert(parts, "<your_previous_reasoning>\n"
-                .. "This is YOUR OWN analysis from the previous turn. It is already done: do NOT repeat it, "
-                .. "do NOT re-derive it from scratch. Continue from these conclusions and act on the next step.\n"
-                .. table.concat(picked, "\n") .. "\n</your_previous_reasoning>")
-        end
-    end
     -- Build set of execution_plan target files for full-content display
     local plan_target_files = {}
     if ctx.execution_plan and #ctx.execution_plan > 0 then
@@ -203,6 +178,38 @@ function M.get_recency_block(ctx, already_present_paths)
                     path, content))
             end
             end
+        end
+    end
+    -- [MSV5:reasoning-echo] the agent's OWN previous reasoning: continue, don't re-derive.
+    -- Emitted LAST so that when build_context truncates the recency string from the end under a
+    -- tight token budget, this optional block is sacrificed before user-pinned file content.
+    local rcfg = (ctx.flow_config.context_injection or {}).reasoning_echo or {}
+    if rcfg.enabled ~= false and ctx.thoughts and #ctx.thoughts > 0 then
+        local max_n = rcfg.max_thoughts or 1
+        -- [MSV5:reasoning-echo] cap resolution: nil / false / non-positive => NO per-thought cap,
+        -- the thought is replayed verbatim. A positive number still truncates via utf8_safe_truncate.
+        -- NOTE: context/config.lua ships max_chars = 1500 and deep_merge keeps it, so reaching this
+        -- branch requires an explicit opt-out (max_chars = false / 0) or a programmatically built rcfg.
+        local raw_c = rcfg.max_chars
+        local max_c = (type(raw_c) == "number" and raw_c > 0) and raw_c or nil
+        local max_age = rcfg.max_turn_age or 3
+        local picked = {}
+        for i = #ctx.thoughts, 1, -1 do
+            local th = ctx.thoughts[i]
+            local fresh = (not th.turn) or (not ctx.current_turn) or (ctx.current_turn - th.turn <= max_age)
+            local mine = (not th.agent) or (th.agent == ctx._current_agent)
+            if th.content and fresh and mine then
+                local c = th.content
+                if max_c and #c > max_c then c = utils.utf8_safe_truncate(c, max_c) .. "...[truncated]" end
+                table.insert(picked, 1, string.format("(turn %s) %s", tostring(th.turn or "?"), c))
+                if #picked >= max_n then break end
+            end
+        end
+        if #picked > 0 then
+            table.insert(parts, "<your_previous_reasoning>\n"
+                .. "This is YOUR OWN analysis from the previous turn. It is already done: do NOT repeat it, "
+                .. "do NOT re-derive it from scratch. Continue from these conclusions and act on the next step.\n"
+                .. table.concat(picked, "\n") .. "\n</your_previous_reasoning>")
         end
     end
     return table.concat(parts, "\n")
@@ -434,19 +441,6 @@ function M.get_insights_summary(ctx)
             if compressed ~= "" then table.insert(lines, compressed) end
         end
         table.insert(parts, string.format("- %s: %s", query, table.concat(lines, "; ")))
-    end
-    return table.concat(parts, "\n")
-end
--- ============================================================================
--- RECENT THOUGHTS TEXT
--- ============================================================================
-function M.get_recent_thoughts_text(ctx)
-    if not ctx.thoughts or #ctx.thoughts == 0 then return "" end
-    local parts = {"\n=== RECENT THOUGHTS ==="}
-    local start_idx = math.max(1, #ctx.thoughts - 140)
-    for i = start_idx, #ctx.thoughts do
-        table.insert(parts, "-----")
-        table.insert(parts, ctx.thoughts[i].content)
     end
     return table.concat(parts, "\n")
 end

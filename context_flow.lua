@@ -197,10 +197,6 @@ end
 function M:get_insights_summary()
     return builder.get_insights_summary(self)
 end
-function M:get_recent_thoughts_text()
-    return builder.get_recent_thoughts_text(self)
-end
-
 -- ============================================================================
 -- COMMAND FLOW (delegates to context.command_flow)
 -- ============================================================================
