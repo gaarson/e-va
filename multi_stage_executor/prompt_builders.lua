@@ -44,10 +44,34 @@ function M.build_generate_user_message(host)
     if self.tool_failures and self.tool_failures[tool_name] and self.tool_failures[tool_name] >= 2 then
         feedback_block = "\n\n<FEEDBACK>\nThis tool ('" .. tool_name .. "') has failed " .. self.tool_failures[tool_name] .. " times previously.\nReview past corrections carefully and ensure the payload addresses ALL previous issues.\n</FEEDBACK>"
     end
+    -- [DOCS-LEDGER] The MS worker never sees the main lane's recency block, so it would generate a
+    -- payload blind to the tool's real argument contract. Render the full documentation for the
+    -- intended tool here and hand it to the template via {tool_docs_block}.
+    -- [DOCS-LEDGER] host has no agent_cfg field (executor.lua derives it locally), so resolve it from
+    -- the context config. render_doc() tolerates nil, but passing nothing would drop agent-scoped docs.
+    local agent_cfg = self.agent_cfg
+        or (self.ctx and self.ctx.config and self.ctx.config.AGENTS and self.ctx.config.AGENTS[self.agent_name])
+    local tool_docs_block = ""
+    if tool_name ~= "" then
+        local ok, doc = pcall(registry.render_doc, tool_name, agent_cfg)
+        if ok and type(doc) == "string" and doc ~= "" then
+            tool_docs_block = "\n\n" .. doc
+        end
+    end
     local template = self.prompts.generate_user or prompts.DEFAULT_GENERATE_USER
+    -- [DOCS-LEDGER] render() leaves an unknown {placeholder} verbatim, so a template WITHOUT the
+    -- placeholder would leak the literal text. Detect that and append the docs instead.
+    if tool_docs_block ~= "" and not template:find("{tool_docs_block}", 1, true) then
+        local rendered = parsers.render(template, {
+            intent_text = self.intent_raw or "",
+            feedback_block = feedback_block,
+        })
+        return rendered .. tool_docs_block
+    end
     return parsers.render(template, {
         intent_text = self.intent_raw or "",
         feedback_block = feedback_block,
+        tool_docs_block = tool_docs_block,
     })
 end
 
