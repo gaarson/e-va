@@ -67,7 +67,7 @@ function M.get()
     -- }
 
     cfg.LIMITS = {
-        MAX_CONTEXT = 90000,
+        MAX_CONTEXT = 99000,
         RESERVED_OUTPUT = 5000,
         SYSTEM_PROMPT_ESTIMATE = 6000,
         MEMORY_RATIO = 0.8,
