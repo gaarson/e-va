@@ -24,7 +24,12 @@ local M = {}
 function M.add_message(ctx, agent_name, role, content, kind) -- [MSV4:msg-kind]
     ctx.history[agent_name] = ctx.history[agent_name] or {}
     local cap = limits.tool_output_cap(ctx)
-    if role == "user" and type(content) == "string" and #content > cap then
+    -- [DOCS-LEDGER] Documentation payloads are NEVER head-truncated. The cap exists to stop huge
+    -- tool dumps from flooding history; slicing a <tool_docs> block mid-tag would leave the model
+    -- with an unterminated, misleading instruction. Doc-only responses (kind='tool_docs', set by
+    -- command_flow when tool_registry returns res.doc_only) are already size-bounded upstream by
+    -- context_injection.tool_docs.max_doc_chars, so they pass through byte-complete.
+    if kind ~= "tool_docs" and role == "user" and type(content) == "string" and #content > cap then
         local head = content:sub(1, 32)
         if head:match("^%[SHELL") or head:match("^%[SEARCH") or head:match("^%[FILE")
             or head:match("^%[TOOL") or head:match("^%[MCP") then

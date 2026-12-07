@@ -224,7 +224,12 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
     -- Add result to history as user/system
     if res.output then
         local sanitized_output = res.output
-        manager.add_message(ctx, agent_name, "user", sanitized_output, "tool") -- [MSV4:msg-kind]
+        -- [DOCS-LEDGER] A response whose payload IS documentation (bare lazy-doc call, MCP command
+        -- list / child reveal) must not be treated as ordinary tool output: messages.lua applies the
+        -- head-prefix tool_output_cap to kind='tool' and would slice the docs mid-block. Tagging it
+        -- 'tool_docs' exempts it from that cap so the documentation stays byte-complete.
+        local msg_kind = res.doc_only and "tool_docs" or "tool" -- [MSV4:msg-kind] [DOCS-LEDGER]
+        manager.add_message(ctx, agent_name, "user", sanitized_output, msg_kind)
     end
     return { type = res.signal == "PIPELINE_NEXT_STAGE" and "COMPLETED" or "EXECUTED",
              tool = tool_name, output = res.output, signal = res.signal }
