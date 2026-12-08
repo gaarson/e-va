@@ -3,6 +3,7 @@ local json = require("JSON")
 local logger = require("logger")
 local DELEGATE_PLAN_MANIFEST = {
     is_mutation = false,
+    args_format = 'json',
     validate_payload = function(payload)
         if not payload or utils.trim(payload) == "" then
             return false, "delegate_plan payload is empty."

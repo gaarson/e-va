@@ -4,6 +4,7 @@ local ui = require("ui")
 local shell_session = require("tools.shell_session")
 local SHELL_MANIFEST = {
     is_mutation = false,
+    args_format = 'raw: <shell command string> (NOT JSON)',
     validate_payload = function(payload)
         if not payload or utils.trim(payload) == "" then
             return false, "shell payload is empty."

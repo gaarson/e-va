@@ -1,6 +1,7 @@
 local utils = require("utils")
 local UPDATE_SUMMARY_MANIFEST = {
     is_mutation = false,
+    args_format = 'raw: <summary text>',
     validate_payload = function(payload)
         return true, nil
     end,

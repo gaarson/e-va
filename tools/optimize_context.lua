@@ -4,6 +4,7 @@ local manager = require("context.manager")
 
 local OPTIMIZE_CONTEXT_MANIFEST = {
     is_mutation = false,
+    args_format = 'json',
     validate_payload = function(payload)
         return true, nil
     end,

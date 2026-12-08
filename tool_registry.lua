@@ -342,7 +342,8 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
         "||| COMMAND |||",
         "tool_name:arguments",
         "||| END_COMMAND |||",
-        "- Markers on their OWN lines. Pipes (|): use at least 3, any count works.",
+        "- Markers on their OWN lines. Use at least 3 pipes (|) per marker; more also works.",
+        "- Arguments are passed VERBATIM after the first colon. Check each tool's args: annotation: raw means a plain string (NEVER wrap it in JSON), json means a JSON object.",
         "- NO function-calling JSON. NO plain-text without markers.",
         "",
         "### LAZY DOCUMENTATION",
@@ -364,7 +365,19 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
             local is_ms = M.is_ms_tool(agent_cfg, item.name) -- [MSV4:ms-wildcard]
             local ms_tag = is_ms and " [MS]" or ""
             local mcp_tag = item.tool.is_mcp and " [MCP]" or ""
-            table.insert(doc, string.format("- `%s`%s%s: %s", item.name, ms_tag, mcp_tag, item.tool.desc or ""))
+            -- [ARG-FMT] Suffix is CONCATENATED after the formatted name+tags line so the
+            -- "`name` [MS]" adjacency asserted by tests stays intact.
+            local arg_suffix
+            if item.tool.is_mcp then
+                arg_suffix = " — args: bare to list sub-commands, then mcp_<server>_<tool>:<json>"
+            else
+                -- [ARG-FMT] Format is declared by the tool itself in its manifest. No fallback:
+                -- an undeclared format means no signature line, never a guessed 'raw'.
+                local mf = item.tool.manifest
+                local fmt = (mf and type(mf.args_format) == 'string') and mf.args_format or nil
+                if fmt and fmt ~= 'none' then arg_suffix = " — args: " .. fmt end
+            end
+            table.insert(doc, string.format("- `%s`%s%s: %s", item.name, ms_tag, mcp_tag, item.tool.desc or "") .. (arg_suffix or ""))
         end
     end
     table.insert(doc, "")
@@ -400,7 +413,7 @@ local out = {
 "RULES:",
 "- Markers on their OWN lines. NOTHING after ||| END_COMMAND |||.",
 "- Exactly ONE command per reply.",
-"- NO <tool_call>, NO <function=...>, NO JSON function-calling, NO code fences around the block.",
+"- NO XML/function-calling tool tags (no <...> invoke-style tags), NO JSON function-calling payloads, NO code fences around the block.",
 "- Arguments start right after the first ':' and are passed verbatim to the tool.",
 }
 local tool = tool_name and M.tools[tool_name]

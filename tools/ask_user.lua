@@ -2,6 +2,7 @@ local utils = require("utils")
 local ui = require("ui")
 local ASK_USER_MANIFEST = {
     is_mutation = false,
+    args_format = 'raw: <question text>',
     validate_payload = function(payload) return true, nil end,
     enrich_result = function(output) return output end,
     generate_hint = "",
