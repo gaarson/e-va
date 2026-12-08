@@ -2,6 +2,21 @@
 -- Configuration constants, defaults, and model profile merging.
 local M = {}
 local utils = require("utils")
+-- ========================================================================
+-- [CFG-PRECEDENCE] THIS TABLE IS THE deep_merge BASE — MOST KEYS HERE ARE DEAD
+--
+-- context/context_flow.lua builds the effective config as:
+--     self.flow_config = utils.deep_merge(M.DEFAULT_CONFIG, flow_config or {})
+-- M.DEFAULT_CONFIG (below) is the BASE and flow_config is cfg.CONTEXT_FLOW from
+-- config.lua. Therefore config.lua WINS on every overlapping key: for any key
+-- also present in cfg.CONTEXT_FLOW, editing the value HERE has NO effect at
+-- runtime. Keys unique to this table (e.g. context_injection.tool_docs,
+-- IMPORTANCE_SCORES, the chat/reasoning profiles) are still live.
+--
+-- See config.lua for the authoritative, annotated list of the currently
+-- divergent keys (storage.*, context_injection.mode/max_recency_tokens/
+-- max_search_digest_tokens, model_profiles.coding.*).
+-- ========================================================================
 M.DEFAULT_CONFIG = {
     storage = {
         max_history_messages = 200,

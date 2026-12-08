@@ -126,7 +126,28 @@ function M.get()
         SHELL_TIMEOUT = 60,           -- seconds, hard timeout for non-interactive shell
         MS_EPISODE_MAX_SECONDS = 300, -- [MSV6:episode-budget] wall-clock cap per ro/mixed episode
     }
-
+    -- ========================================================================
+    -- [CFG-PRECEDENCE] PRECEDENCE TRAP: this table vs. context/config.lua
+    --
+    -- context/context_flow.lua builds the effective config as:
+    --     self.flow_config = utils.deep_merge(M.DEFAULT_CONFIG, flow_config or {})
+    -- where M.DEFAULT_CONFIG comes from context/config.lua and flow_config is
+    -- cfg.CONTEXT_FLOW from THIS file. Therefore THIS FILE WINS on every
+    -- overlapping key: any key repeated below overrides the context/config.lua
+    -- value, and editing that value there has NO effect for those keys.
+    --
+    -- Currently divergent keys (here vs. context/config.lua default):
+    --   storage.max_history_messages                     100     vs 200
+    --   storage.max_history_tokens                      50000   vs 160000
+    --   context_injection.mode                          append_to_last_user vs stable_append
+    --   context_injection.max_recency_tokens            20000   vs 4000
+    --   context_injection.max_search_digest_tokens      20000   vs 2000
+    --   model_profiles.coding.max_recency_tokens        50000   vs 6000
+    --   model_profiles.coding.storage.max_history_tokens 40000  vs 120000
+    --
+    -- Changing a number here changes runtime behaviour. Do not "reconcile" the
+    -- two files casually.
+    -- ========================================================================
     cfg.CONTEXT_FLOW = {
         storage = {
             max_history_messages = 100,
@@ -160,6 +181,10 @@ function M.get()
             syntax_reinject_manifest = false,      -- true = full manifest even on 1st attempt
             syntax_guard_ignore_code_fences = true,-- ignore ```lua/```text examples in prose
             auto_squash_on_mutation = true,
+            -- [SYNC] Must stay in sync with context/config.lua DEFAULT_CONFIG.command_flow.continuation_prompt.
+            -- agent/recovery.lua reads the RAW UNMERGED config, so a missing key here silently
+            -- changes the continuation prompt instead of agreeing with the merged default.
+            continuation_prompt = "ok",
             -- Commands exempt from dedup. Patterns ending with '*' are treated as prefix wildcards
             -- (e.g., "mcp_browser_*" exempts all mcp_browser_* variants like mcp_browser_go_to, mcp_browser_click, etc.)
             -- "shell*" exempts all shell:* commands (shell:ls, shell:npm run build, etc.)
@@ -190,6 +215,8 @@ function M.get()
     cfg.PIPELINE_SETTINGS = {
         MAX_TURNS = 420,
         ABORT_ON_FATAL = true,
+        -- DEPRECATED/INERT: no code reads this key. The effective injection mode is
+        -- CONTEXT_FLOW.context_injection.mode. Kept for backward compatibility only.
         CONTEXT_INJECTION_MODE = "separate_message", -- "separate_message" or "append_to_last_user"
         -- Security policy for ALL confirmation gates (shell tool, manifest HITL,
         -- session restore). Applies in BOTH interactive terminal and non-TTY runs.
