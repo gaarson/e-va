@@ -298,30 +298,7 @@ function M.get()
         -- }
     }
 
-
     cfg.AGENTS = {
-        ANALYZER = {
-            name = "ANALYZER",
-            url = resolve_env("LLM_BASE_URL", "http://localhost:8000/v1/chat/completions"),
-            token = get_api_key(),
-            is_reasoning = true,
-            model = resolve_env("LLM_MODEL", "local_model"),
-            params = utils.deep_merge(BASE_PARAMS, SAMPLERS.ANALYTICAL),
-            prompt_file = "prompts/architect.md",
-            allowed_tools = {
-              "read_file",
-              "read_chunk",
-              "search",
-              "explore_tree",
-              "shell",
-              "delegate_plan",
-              "task_complete",
-              "outline",
-              "pin",
-              "unpin",
-              "optimize_context",
-            }
-        },
         ARCHITECT = {
             name = "ARCHITECT",
             url = resolve_env("LLM_BASE_URL", "http://localhost:8000/v1/chat/completions"),
@@ -373,7 +350,6 @@ function M.get()
     }
 
     cfg.PIPELINE = {
-        -- { stage = "ANALYSIS_AND_PLANNING", agents = { "ANALYZER" }, mode = "sequential" },
         { stage = "REVIEW_AND_CHAT", agents = { "ARCHITECT" }, mode = "interactive" },
         { stage = "IMPLEMENTATION", agents = { "CODER" }, mode = "interactive" }
     }

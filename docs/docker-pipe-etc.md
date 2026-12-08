@@ -470,12 +470,11 @@ prefix heuristics remain as fallback for legacy snapshots. Kinds survive state s
 ---
 ## 6. CUSTOM AGENTS
 ### 6.1 Overview
-The base `config.lua` ships with three default agents: **ANALYZER**, **ARCHITECT**, **CODER**. These serve as templates and can be overridden or extended in your project's `.e-va-conf/config.lua`. The merge is **deep** (recursive) — you can override individual fields of specific agents without replacing the entire `AGENTS` table. For example, defining only `CODER.params.temperature` in your local config will merge into the base CODER definition while preserving all other fields.
+The base `config.lua` ships with two default agents: **ARCHITECT**, **CODER**. These serve as templates and can be overridden or extended in your project's `.e-va-conf/config.lua`. The merge is **deep** (recursive) — you can override individual fields of specific agents without replacing the entire `AGENTS` table. For example, defining only `CODER.params.temperature` in your local config will merge into the base CODER definition while preserving all other fields.
 **Default agents in base config:**
 | Agent | Role | is_reasoning | Key Tools |
 |-------|------|:---:|-----------|
-| ANALYZER | Code analysis & planning | true | read_file, search, explore_tree, shell, delegate_plan, task_complete, outline, pin, unpin, optimize_context |
-| ARCHITECT | Architecture & delegation | true | same as ANALYZER |
+| ARCHITECT | Architecture & delegation | true | read_file, read_chunk, search, explore_tree, shell, delegate_plan, task_complete, outline, pin, unpin, optimize_context |
 | CODER | Implementation | false | search, explore_tree, outline, pin, unpin, optimize_context, delegate_plan, patch, create_file, read_file, shell, read_chunk, task_complete |
 
 > **Note:** In the base config, CODER has `use_selective_multi_stage = false` and `multi_stage_tools = {}` — meaning NO tools are multi-stage by default. To enable multi-stage for `patch`/`create_file`, override in your `.e-va-conf/config.lua`.
