@@ -3,6 +3,44 @@ local os = require("os")
 local utils = require("utils")
 -- Cache for .env file values (fallback when os.getenv is empty)
 local _env_cache = {}
+-- Optional dependency: used ONLY to reject non-regular files (directories, fifos, ...)
+-- before opening them. Must stay optional — absence of lfs just means we rely on
+-- the pcall guards below.
+local lfs_ok, lfs = pcall(require, "lfs")
+--- Parse a single .env file into _env_cache. NEVER raises.
+-- Why this exists: on Linux/glibc fopen(dir, "r") SUCCEEDS — the EISDIR ("Is a directory")
+-- error only surfaces when the stream is actually READ. So a directory-valued ENV_PATH (or any
+-- unreadable/non-regular path) used to raise inside f:lines() and kill the agent at require
+-- time. Every step here is therefore guarded: bad input, missing file, directory, permission
+-- error or a mid-read failure are all silently skipped so agent startup can never abort.
+-- @param path string|nil candidate .env path
+-- @return boolean true when the file was parsed, nil otherwise
+local function load_env_file(path)
+    if type(path) ~= "string" or path == "" then return nil end
+    -- Cheap pre-check when lfs is available: skip anything that is not a regular file.
+    if lfs_ok and lfs then
+        local attrs = lfs.attributes(path, "mode")
+        if attrs ~= "file" then return nil end
+    end
+    local ok_open, f = pcall(io.open, path, "r")
+    if not ok_open or not f then return nil end
+    -- Reading is where EISDIR / I/O errors surface, so iterate under pcall too.
+    local ok_read = pcall(function()
+        for line in f:lines() do
+            line = line:gsub("^%s+", ""):gsub("%s+$", "")
+            if line ~= "" and not line:match("^#") then
+                local k, v = line:match("^([A-Za-z_][A-Za-z0-9_]*)=(.*)")
+                if k and v then
+                    v = v:gsub('^"', ''):gsub('"$', ''):gsub("^'", ''):gsub("'$", "")
+                    _env_cache[k] = v
+                end
+            end
+        end
+    end)
+    pcall(function() f:close() end)
+    if not ok_read then return nil end
+    return true
+end
 --- Resolve an environment variable, falling back to .env file parsing.
 -- Tries os.getenv first, then parses .env files from known paths.
 local function resolve_env(key, default)
@@ -14,29 +52,18 @@ local function resolve_env(key, default)
     if _env_cache[key] then
         return _env_cache[key]
     end
-    -- Parse .env files from known paths
+    -- Parse .env files from known paths (order and precedence are significant: first hit wins)
     local env_paths = {
         os.getenv("ENV_PATH"),
         os.getenv("AGENT_HOME") and os.getenv("AGENT_HOME") .. "/.env",
         os.getenv("PROJECT_ROOT") and os.getenv("PROJECT_ROOT") .. "/.env",
         "./.env",
     }
+    local seen = {}
     for _, path in ipairs(env_paths) do
-        if path then
-            local f = io.open(path, "r")
-            if f then
-                for line in f:lines() do
-                    line = line:gsub("^%s+", ""):gsub("%s+$", "")
-                    if line ~= "" and not line:match("^#") then
-                        local k, v = line:match("^([A-Za-z_][A-Za-z0-9_]*)=(.*)")
-                        if k and v then
-                            v = v:gsub('^"', ''):gsub('"$', ''):gsub("^'", ''):gsub("'$", "")
-                            _env_cache[k] = v
-                        end
-                    end
-                end
-                f:close()
-            end
+        if type(path) == "string" and path ~= "" and not seen[path] then
+            seen[path] = true
+            load_env_file(path)
         end
     end
     val = _env_cache[key]
@@ -353,8 +380,10 @@ function M.get()
         { stage = "REVIEW_AND_CHAT", agents = { "ARCHITECT" }, mode = "interactive" },
         { stage = "IMPLEMENTATION", agents = { "CODER" }, mode = "interactive" }
     }
-
     return cfg
 end
-
+-- Exposed for specs ONLY (__tests__/test_config_env_loader.lua). Not part of the public API:
+-- production code must go through M.get() / M.resolve_security_mode().
+M._load_env_file = load_env_file
+M._env_cache = _env_cache
 return M
