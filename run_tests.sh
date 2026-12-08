@@ -24,7 +24,7 @@ export LLM_BASE_URL="${LLM_BASE_URL:-http://localhost:8000/v1/chat/completions}"
 export LLM_MODEL="${LLM_MODEL:-test-model}"
 LUA_VERSION=$(lua -v 2>&1 | awk '{print $2}' | cut -d. -f1,2)
 # Include all subdirectory modules so tests in __tests__ subdirs can require() parent modules
-export LUA_PATH="$PROJECT_ROOT/?.lua;$PROJECT_ROOT/?/init.lua;$PROJECT_ROOT/tools/?.lua;$PROJECT_ROOT/tools/?/init.lua;$PROJECT_ROOT/agent/?.lua;$PROJECT_ROOT/agent/?/init.lua;$PROJECT_ROOT/context_compressor/?.lua;$PROJECT_ROOT/context_compressor/?/init.lua;$PROJECT_ROOT/utils/?.lua;$PROJECT_ROOT/utils/?/init.lua;$PROJECT_ROOT/multi_stage_executor/?.lua;$PROJECT_ROOT/multi_stage_executor/?/init.lua;$PROJECT_ROOT/patcher/?.lua;$PROJECT_ROOT/patcher/?/init.lua;$PROJECT_ROOT/lua_modules/share/lua/${LUA_VERSION}/?.lua;$PROJECT_ROOT/lua_modules/share/lua/${LUA_VERSION}/?/init.lua;;"
+export LUA_PATH="$PROJECT_ROOT/?.lua;$PROJECT_ROOT/?/init.lua;$PROJECT_ROOT/tools/?.lua;$PROJECT_ROOT/tools/?/init.lua;$PROJECT_ROOT/agent/?.lua;$PROJECT_ROOT/agent/?/init.lua;$PROJECT_ROOT/utils/?.lua;$PROJECT_ROOT/utils/?/init.lua;$PROJECT_ROOT/multi_stage_executor/?.lua;$PROJECT_ROOT/multi_stage_executor/?/init.lua;$PROJECT_ROOT/patcher/?.lua;$PROJECT_ROOT/patcher/?/init.lua;$PROJECT_ROOT/lua_modules/share/lua/${LUA_VERSION}/?.lua;$PROJECT_ROOT/lua_modules/share/lua/${LUA_VERSION}/?/init.lua;;"
 export LUA_CPATH="$PROJECT_ROOT/?.so;$PROJECT_ROOT/lua_modules/lib/lua/${LUA_VERSION}/?.so;;"
 # Reset coverage stats to avoid stale entries from previous runs
 rm -f luacov.stats.out luacov.report.out
