@@ -5,6 +5,9 @@ local M = {}
 local utils = require("utils")
 local config_mod = require("context.config")
 local images = require("context.images")
+-- [ENV] Single source of truth for environment facts. render() is cached and cheap, so it is safe
+-- to call on every turn from get_system_prompt().
+local env = require("context.environment")
 --- Single injection strategy: stable_append (KV-cache friendly).
 --- Appends dynamic content as a separate user message at the end.
 local function _stable_append(messages, recency, digest)
@@ -138,6 +141,16 @@ function M.get_recency_block(ctx, already_present_paths, doc_block)
     -- while optional blocks (reasoning echo, promoted files) are sacrificed instead.
     if doc_block and doc_block ~= "" then
         table.insert(parts, doc_block)
+    end
+    -- [ENV] Volatile facts (git branch / dirty count), tagged with the turn they were sampled at.
+    -- Placed right after the tool docs so it survives truncation-from-end: only the blocks appended
+    -- later (reasoning echo, promoted files) are sacrificed under a tight budget. Emitted ONLY when
+    -- non-empty -- an unavailable git probe must not produce a line claiming anything about git.
+    do
+        local ok, line = pcall(env.volatile_line, ctx)
+        if ok and type(line) == "string" and line ~= "" then
+            table.insert(parts, "<environment_volatile>\n" .. line .. "\n</environment_volatile>")
+        end
     end
     -- System state
     if ctx.execution_plan and #ctx.execution_plan > 0 then
@@ -386,7 +399,17 @@ function M.get_system_prompt(ctx, agent_cfg)
     -- [FIX4] Publish the manifest for build_context() to reuse in the same turn.
     ctx._last_manifest = tools_manifest
     local directives = M.get_engine_directives(ctx, agent_cfg)
-    return prompt_text .. "\n" .. directives .. "\n" .. tools_manifest
+    -- [ENV] Environment section sits between the engine directives and the tool manifest.
+    -- When render() yields nil/"" (no facts available, or any probe failure) NOTHING is inserted:
+    -- we never emit a placeholder or a guessed value.
+    local env_block = nil
+    do
+        local ok, block = pcall(env.render, ctx)
+        if ok and type(block) == "string" and block ~= "" then env_block = block end
+    end
+    return prompt_text .. "\n" .. directives
+        .. (env_block and ("\n" .. env_block) or "")
+        .. "\n" .. tools_manifest
 end
 -- ============================================================================
 -- ENGINE DIRECTIVES

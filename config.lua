@@ -74,6 +74,13 @@ end
 function M.get()
     local cfg = {}
     cfg.PROJECT_ROOT = os.getenv("PROJECT_ROOT") or "."
+    -- [ENV] Single entry point for running the test suite. context/environment.lua advertises it in
+    -- the ENVIRONMENT section ONLY when this path actually exists on disk, so a stale/renamed script
+    -- can never be claimed as available. Override with E_VA_TEST_COMMAND.
+    cfg.TEST_COMMAND = os.getenv("E_VA_TEST_COMMAND") or "./run_tests.sh"
+    -- [ENV] TTL (seconds) for recomputing VOLATILE facts (git branch / dirty count). Also capped at
+    -- one recomputation per turn regardless of this value. Invalid/absent values fall back to 60.
+    cfg.ENV_TTL_SECONDS = tonumber(os.getenv("E_VA_ENV_TTL")) or 60
 
     cfg.MCP_SERVERS = {}
 
