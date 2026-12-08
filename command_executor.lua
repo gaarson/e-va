@@ -26,12 +26,6 @@ function M.new(ctx, agent_name)
     }, { __index = M })
 end
 
--- Вспомогательная функция для экранирования спецсимволов Lua (magic characters)
-local function escape_pattern(str)
-    -- Добавлен |, так как в паттернах Lua это оператор альтернативы (OR), а не разделитель
-    return str:gsub("[%(%)%.%%%+%-%*%?%[%^%$%|]", "%%%1")
-end
-
 -- Парсинг: строгий поиск маркеров на отдельных строках
 -- Парсинг: строгий поиск маркеров на отдельных строках
 -- FIX: Only strip markdown fences that wrap the ENTIRE command block,
