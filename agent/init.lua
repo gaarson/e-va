@@ -97,6 +97,10 @@ local parsed = cli_parser.parse_args(cli_args, config, logger)
 if parsed.is_debug then
     logger.set_debug(true)
 end
+-- 5.5 Apply the global security policy (governs interactive TTY AND non-TTY runs)
+local sec_mode = (config.PIPELINE_SETTINGS and config.PIPELINE_SETTINGS.SHELL_SECURITY) or "auto_approve"
+require("ui.security_prompt").set_security_mode(sec_mode)
+logger.info(string.format("[SECURITY] Security policy: %s | TTY: %s", tostring(sec_mode), tostring(require("ui.tty").is_tty)))
 -- 6. Handle Pipe Mode (Must be before session restoration)
 if parsed.is_pipe then
     -- [MSV4:pipe-mode] interactive stages would consume stdin; convert to pipe mode
@@ -106,9 +110,6 @@ if parsed.is_pipe then
             s.mode = "pipe"
         end
     end
-    local sec_mode = (config.PIPELINE_SETTINGS and config.PIPELINE_SETTINGS.SHELL_SECURITY) or "auto_approve"
-    require("ui.security_prompt").set_non_tty_mode(sec_mode)
-    logger.info("[PIPE] Shell security mode: " .. sec_mode)
     status_server.update_status({agent_name="PIPE", current_turn=0, current_stage="pipe_mode", stage_index=0, total_stages=0, state="running"})
     task_module.run_pipe_mode(ctx, config, utils, logger, pipeline_module.execute_pipeline, turn_module.run_agent_turn, STATE_FILE)
     status_server.update_status({state="idle"})

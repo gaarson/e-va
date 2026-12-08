@@ -14,7 +14,9 @@ describe("security_prompt confirm returns two values", function()
         sp._is_tty = false
     end)
     after_each(function()
-        sp._is_tty = orig_is_tty
+        -- Drop the forced TTY override instead of re-assigning it: assigning a boolean
+        -- here would pin _tty_override forever and leak into other suites.
+        sp.reset_is_tty()
         package.loaded["ui.security_prompt"] = nil
     end)
     it("returns (true, nil) in auto_approve mode", function()
@@ -29,11 +31,14 @@ describe("security_prompt confirm returns two values", function()
         assert.is_false(allowed)
         assert.equals("User declined", reason)
     end)
-    it("returns (true, nil) in prompt mode with default 'y'", function()
+    it("fails closed in prompt mode with default 'y' when there is no TTY", function()
+        -- Contract: 'prompt' FAILS CLOSED without interactive input, regardless of the
+        -- default. A 'y' default must NOT auto-approve, otherwise a pipe/CI run could
+        -- silently approve destructive commands (or block reading stdin).
         sp.set_non_tty_mode("prompt")
         local allowed, reason = sp.confirm("test?", "y")
-        assert.is_true(allowed)
-        assert.is_nil(reason)
+        assert.is_false(allowed)
+        assert.is_not_nil(reason)
     end)
     it("returns (false, reason) in prompt mode with default 'n'", function()
         sp.set_non_tty_mode("prompt")

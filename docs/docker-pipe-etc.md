@@ -194,8 +194,22 @@ Pipe mode is a **blocking stdin loop** (not a formal state machine). Each input 
 
 **Automatic conversions on `--pipe` activation** (in `agent/init.lua`):
 - All pipeline stages with `mode = "interactive"` are **automatically converted to `mode = "pipe"`** — the agent will never wait for user input between turns.
-- Shell security mode is set to `PIPELINE_SETTINGS.SHELL_SECURITY` (default: `"auto_approve"`) — all shell commands execute without confirmation prompts.
+- The security policy is set from `PIPELINE_SETTINGS.SHELL_SECURITY` (default: `"auto_approve"`). This is a **global policy**: it governs every confirmation gate (shell tool, manifest HITL, session restore) in **both interactive terminal runs and non-TTY runs** (pipe mode, CI, docker) — not only pipe mode. With the default `"auto_approve"`, no confirmation prompt appears anywhere, so all shell commands execute without asking; `"prompt"` asks the user when a TTY exists and fails closed (denies) when there is none; `"auto_deny"` blocks everywhere.
 - Status server is updated to reflect pipe mode state.
+#### Security policy configuration and precedence
+The global security policy (`PIPELINE_SETTINGS.SHELL_SECURITY`) is resolved once at startup by `config.lua` (`M.resolve_security_mode`).
+**Valid values:**
+| Value | Behavior |
+|-------|----------|
+| `auto_approve` | No confirmation prompt anywhere; all shell commands execute without asking. |
+| `prompt` | Asks the user when a TTY exists; **fails closed (denies)** when there is none. |
+| `auto_deny` | Blocks every confirmation gate, everywhere. |
+**Precedence (highest wins):**
+1. `EVA_SECURITY_MODE` environment variable.
+2. `EVA_NON_TTY_MODE` environment variable (legacy name, kept for backwards compatibility).
+3. The `config.lua` default of `auto_approve`.
+Both variables are read through `config.lua`'s `resolve_env` helper, so they can also be supplied via a `.env` file (searched in `$ENV_PATH`, `$AGENT_HOME/.env`, `$PROJECT_ROOT/.env`, or `./.env`). Surrounding whitespace is trimmed. An **invalid value falls back to `auto_approve`** rather than failing the run — check the `[SECURITY] Security policy: ...` startup log line to confirm which mode actually took effect.
+The policy is applied once in `agent/init.lua` step 5.5, **before** pipe-mode handling and before session restoration, so it governs **both interactive TTY runs and non-TTY runs** (pipe / CI / docker). Because `"prompt"` fails closed when no TTY exists, a pipe or CI run can never block reading stdin.
 ### 3.3 I/O Markers
 | Marker | Direction | Purpose |
 |--------|-----------|---------|

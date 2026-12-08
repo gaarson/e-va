@@ -45,6 +45,22 @@ local function resolve_env(key, default)
     end
     return default
 end
+-- Valid values for the global security policy (mirrors ui/security_prompt.lua VALID_MODES).
+local VALID_SECURITY_MODES = { auto_approve = true, prompt = true, auto_deny = true }
+--- Resolve the effective shell security policy.
+-- Precedence: EVA_SECURITY_MODE env var -> legacy EVA_NON_TTY_MODE -> 'auto_approve'.
+-- An invalid value falls back to the default instead of failing the run.
+-- @param lookup function|nil: key -> value resolver; defaults to resolve_env (which also
+--   parses .env files). Injectable ONLY so tests can fake the environment without os.setenv.
+-- @return string one of 'auto_approve' | 'prompt' | 'auto_deny'
+function M.resolve_security_mode(lookup)
+    lookup = lookup or resolve_env
+    local raw = lookup('EVA_SECURITY_MODE') or lookup('EVA_NON_TTY_MODE')
+    if raw == nil or raw == '' then return 'auto_approve' end
+    raw = tostring(raw):gsub('^%s+', ''):gsub('%s+$', '')
+    if VALID_SECURITY_MODES[raw] then return raw end
+    return 'auto_approve'
+end
 local function get_api_key()
     local key = os.getenv("LLM_API_KEY")
     if not key or key == "" then
@@ -141,7 +157,12 @@ function M.get()
         MAX_TURNS = 420,
         ABORT_ON_FATAL = true,
         CONTEXT_INJECTION_MODE = "separate_message", -- "separate_message" or "append_to_last_user"
-        SHELL_SECURITY = "auto_approve",  -- "auto_approve" | "prompt" | "auto_deny"
+        -- Security policy for ALL confirmation gates (shell tool, manifest HITL,
+        -- session restore). Applies in BOTH interactive terminal and non-TTY runs.
+        -- "auto_approve" = run without asking | "prompt" = ask when a TTY exists | "auto_deny" = block
+        -- This default may be overridden by the EVA_SECURITY_MODE env var (or legacy
+        -- EVA_NON_TTY_MODE), which takes precedence over it. Invalid values fall back to auto_approve.
+        SHELL_SECURITY = M.resolve_security_mode(),
     }
 
     cfg.HANDOFF = {

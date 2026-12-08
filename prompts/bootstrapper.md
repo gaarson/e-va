@@ -343,7 +343,12 @@ return {
     PIPELINE_SETTINGS = {
         MAX_TURNS = 420,                -- Hard cap on total turns across all stages
         ABORT_ON_FATAL = true,          -- Stop batch processing on first fatal error
-        SHELL_SECURITY = "auto_approve", -- "auto_approve" | "prompt" | "auto_deny"
+        -- Global security policy for ALL confirmation gates (shell tool, manifest HITL,
+        -- session restore). Applies in BOTH interactive terminal and non-TTY runs.
+        -- "auto_approve" = no prompts anywhere | "prompt" = ask when a TTY exists, fail closed otherwise | "auto_deny" = block everywhere
+        -- NOTE: the EVA_SECURITY_MODE env var (or legacy EVA_NON_TTY_MODE) overrides this value at
+        -- runtime; an invalid value falls back to "auto_approve". Keep this default as-is.
+        SHELL_SECURITY = "auto_approve",
     },
 
     -- Handoff Configuration (knowledge transfer between stages)
