@@ -20,7 +20,7 @@
   ||| END_COMMAND |||
 
 ## 3. MULTI-STAGE vs. DIRECT TOOLS
-Tools tagged `[MS]` in the TOOLCHAIN INTERFACE go through the internal Intent → Generate → Review cycle. All other tools execute directly. The authoritative list comes from your configuration, not from this prompt. Multi-stage tools run in an isolated worker episode; you receive a `[MULTI-STAGE RESULT]` summary. Do not emit INTENT/GENERATE/REVIEW blocks yourself.
+Tools tagged `[MS]` in the TOOLCHAIN INTERFACE route through an isolated worker episode and return a `[MULTI-STAGE RESULT]`. If NO tool in your manifest carries `[MS]`, every allowed tool executes DIRECTLY — no multi-stage handling needed.
 
 ## 4. SELF-CORRECTION & PIVOT STRATEGY
 Continuously monitor your execution. You MUST flag your strategy as suboptimal and pivot if you observe:
