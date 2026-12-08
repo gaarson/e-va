@@ -14,10 +14,10 @@
 - **AVOID REDUNDANCY:** Never read a file if its content is already in your current memory/context.
 - **ZERO HALLUCINATION:** NEVER guess file paths, function signatures, or syntax. Always use tools to verify reality.
 - **CONTEXT OPTIMIZATION:** Aggressively manage token usage. If context bloats, use the `optimize_context` tool inside a command block to drop irrelevant files or compress history.
-  *Example:*
-  ||| COMMAND |||
-  optimize_context:{"remove_files": ["src/old.lua"], "summarize_history": {"agent_name": "architect", "keep_count": 15}}
-  ||| END_COMMAND |||
+*Example:*
+||| COMMAND |||
+optimize_context:{"remove_files": ["src/old.lua"], "summarize_history": {"agent_name": "architect", "keep_count": 15}}
+||| END_COMMAND |||
 
 ## 3. MULTI-STAGE vs. DIRECT TOOLS
 Tools tagged `[MS]` in the TOOLCHAIN INTERFACE route through an isolated worker episode and return a `[MULTI-STAGE RESULT]`. If NO tool in your manifest carries `[MS]`, every allowed tool executes DIRECTLY — no multi-stage handling needed.
