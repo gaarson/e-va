@@ -1,10 +1,14 @@
 local registry = require("tool_registry")
 local logger = require("logger")
 local function init(provided_config)
+    -- NOTE: update_summary, read_files and ask_user are NOT referenced by any agent's
+    -- allowed_tools in config.lua, so they are unreachable at runtime today. They stay
+    -- registered because other agents / MCP configs may enable them. Do not assume active.
     require("tools.update_summary").register(registry)
     require("tools.optimize_context").register(registry)
     require("tools.explore_tree").register(registry)
     require("tools.read_file").register(registry)
+    -- NOTE: not in any allowed_tools list (see comment above update_summary).
     require("tools.read_files").register(registry)
     require("tools.read_chunk").register(registry)
     require("tools.search").register(registry)
@@ -13,12 +17,13 @@ local function init(provided_config)
     require("tools.shell").register(registry)
     require("tools.delegate_plan").register(registry)
     require("tools.task_complete").register(registry)
+    -- NOTE: not in any allowed_tools list (see comment above update_summary).
     require("tools.ask_user").register(registry)
     require("tools.outline").register(registry)
     require("tools.pin").register(registry)
     require("tools.unpin").register(registry)
     local config = provided_config
-    
+
     if not config then
         local ok, config_module = pcall(require, "config")
         if ok then
@@ -30,9 +35,9 @@ local function init(provided_config)
             end
         end
     end
-    
+
     if not config then return end
-    
+ 
     if config.MCP_SERVERS then
         local mcp = require("tools.mcp_client")
         local cjson = require("cjson.safe")
