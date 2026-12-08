@@ -17,7 +17,7 @@ local SHELL_MANIFEST = {
     enrich_result = function(output_str)
         return output_str
     end,
-    intent_guideline = "shell: Executes POSIX shell commands. For interactive programs use  to start a session, then session=<id> input=<text> to send input.",
+    intent_guideline = "shell: Executes POSIX shell commands. For interactive programs use interactive=true to start a session, then session=<id> input=<text> to send input.",
 }
 local MAX_LOG_SIZE = 1000000
 local function truncate_output(res)
@@ -28,8 +28,8 @@ local function truncate_output(res)
 end
 local function register(registry)
     registry.register("shell",
-        "Executes POSIX shell commands with 60s timeout. Supports non-interactive (default), interactive sessions (for sudo/ssh/etc). Circuit breaker: 3 consecutive test/build failures triggers STOP warning.",
-        "||| COMMAND |||\nshell:make test\n||| END_COMMAND |||\n\nMODES:\n1. Non-interactive (default): shell:<command>\n   - 60s hard timeout (configurable via LIMITS.SHELL_TIMEOUT). Output truncated at 1MB.\n   - Polling interval: 100ms, max wait: 90s.\n   - Circuit breaker: if command matches test|make|check|build AND fails 3x consecutively -> STOP warning injected.\n\n2. Interactive session:\n   Start: shell:<command> \n   Send input: shell:session=<id> input=<text>\n   Poll output: shell:session=<id>\n   Close: shell:session=<id> close=true\n   - Max lifetime: 300s, max interactions: 50.\n\nSAFETY:\n- Blocked: sudo, rm -rf /, redirect to /etc/ or /usr/bin/, curl|sh, wget|sh.\n- Warned: chmod 777, writes to /etc/ via flags.\n- User confirmation prompt shown before execution (configurable in ui.security_prompt).",
+        "Executes POSIX shell commands with 60s timeout. Supports non-interactive (default), interactive sessions (for long-running processes that need stdin). Circuit breaker: 3 consecutive test/build failures triggers STOP warning.",
+        "||| COMMAND |||\nshell:make test\n||| END_COMMAND |||\n\nMODES:\n1. Non-interactive (default): shell:<command>\n   - 60s hard timeout (configurable via LIMITS.SHELL_TIMEOUT). Output truncated at 1MB.\n   - Polling interval: 100ms, max wait: 90s.\n   - Circuit breaker: if command matches test|make|check|build AND fails 3x consecutively -> STOP warning injected.\n\n2. Interactive session:\n   Start: shell:<command> interactive=true\n   Send input: shell:session=<id> input=<text>\n   Poll output: shell:session=<id>\n   Close: shell:session=<id> close=true\n   - Max lifetime: 300s, max interactions: 50.\n\nSAFETY:\n- Blocked: sudo, rm -rf /, redirect to /etc/ or /usr/bin/, curl|sh, wget|sh.\n- Warned: chmod 777, writes to /etc/ via flags.\n- User confirmation prompt shown before execution (configurable in ui.security_prompt).",
         function(args, ctx, agent_name)
             args = args or ""
             -- === SESSION MODE: session=<id> ===
