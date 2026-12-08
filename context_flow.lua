@@ -165,9 +165,6 @@ end
 function M:recheck_doc_eviction()
     return builder.recheck_doc_eviction(self)
 end
-function M:get_search_digest(max_tokens)
-    return builder.get_search_digest(self, max_tokens)
-end
 function M:get_system_prompt(agent_cfg)
     return builder.get_system_prompt(self, agent_cfg)
 end
@@ -185,18 +182,6 @@ function M:get_actions_text()
 end
 function M:get_file_context(file_info)
     return builder.get_file_context(self, file_info)
-end
-function M:get_memory_block(max_tokens)
-    return builder.get_memory_block(self, max_tokens)
-end
-function M:get_report(agent_name)
-    return builder.get_report(self, agent_name)
-end
-function M:build_system_state_xml()
-    return builder.build_system_state_xml(self)
-end
-function M:get_recency_tool_outputs()
-    return builder.get_recency_tool_outputs(self)
 end
 function M:get_image_content_parts()
     return builder.get_image_content_parts(self)
