@@ -352,7 +352,7 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
         "tool_name",
         "||| END_COMMAND |||",
         "\nThe system will respond with `[TOOL_DOCS: tool_name]` containing complete syntax and examples. Then re-issue the command correctly.",
-        "- On its FIRST real invocation (with arguments) a tool automatically prepends its full documentation, so you do not need to request it separately.",
+        "- On its FIRST real invocation (with arguments) its full documentation is automatically queued and delivered to you in a later <tool_docs_pending> block, so you do not need to request it separately.",
         "- Tools marked as accepting no arguments never auto-print docs; call them bare only if you want to re-read their usage.",
         "",
         "### ALLOWED TOOLS"
