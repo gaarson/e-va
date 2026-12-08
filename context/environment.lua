@@ -236,9 +236,10 @@ function M.render(ctx)
             table.insert(lines, "- Test command: " .. tostring(static.test_command))
         end
         if #lines == 0 then return nil end
-        local turn = (type(ctx) == "table" and rawget(ctx, "current_turn")) or "?"
-        table.insert(lines, string.format(
-            "Volatile facts are provided in <dynamic_context> as of turn %s.", tostring(turn)))
+        -- [CACHE-STABILITY] Must stay STATIC. This block lands in the system prompt (messages[1]),
+        -- the first bytes of every request. Any per-turn value here invalidates the whole KV-cache
+        -- prefix and drops cached_tokens to 0. Freshness stamps belong in the recency block instead.
+        table.insert(lines, "Volatile facts are provided in <dynamic_context>.")
         return "=== ENVIRONMENT ===\n" .. table.concat(lines, "\n")
     end)
     if not ok then return nil end

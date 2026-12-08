@@ -268,6 +268,17 @@ describe("context.environment render", function()
             assert.equals(env.render(ctx), env.render(ctx))
         end)
     end)
+    it("is STABLE ACROSS TURNS: render() must not depend on current_turn (KV-cache prefix)", function()
+        with_probes({ popen = function(cmd)
+            if cmd:find("is%-inside%-work%-tree") then return "true\n" end
+            return nil
+        end, exists = function(p) return p:find("busted") ~= nil end }, function()
+            local early = env.render(make_ctx({ current_turn = 1, config = { PROJECT_ROOT = "/abs/project" } }))
+            local late  = env.render(make_ctx({ current_turn = 99, config = { PROJECT_ROOT = "/abs/project" } }))
+            assert.equals(early, late,
+                "system prompt must be byte-identical across turns; a per-turn value here destroys the KV-cache prefix")
+        end)
+    end)
 
     it("contains the ENVIRONMENT header and points at dynamic_context", function()
         with_probes({ popen = function(cmd)
