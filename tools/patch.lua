@@ -3,7 +3,7 @@ local patcher = require("patcher")
 
 local PATCH_MANIFEST = {
     is_mutation = true,
-    args_format = 'raw: line1=<path>, remaining lines=SEARCH/REPLACE blocks',
+    args_format = 'raw: <path> on the first line, then <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks',
     validate_payload = function(payload)
         if not payload or utils.trim(payload) == "" then
             return false, "patch payload is empty."
