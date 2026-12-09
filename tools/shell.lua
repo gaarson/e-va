@@ -73,10 +73,16 @@ local function register(registry)
                 end
                 return { output = out }
             end
-            -- === INTERACTIVE START:  ===
-            local interactive = args:match("interactive%s*=%s*true") ~= nil
+            -- === INTERACTIVE START: trailing-flag detection ===
+            -- [FLAG-ANCHOR] The interactive flag is recognised ONLY as a trailing suffix.
+            -- An unanchored substring search used to rewrite the whole payload, so any command
+            -- that merely MENTIONED the flag (grep patterns, doc strings, commit messages) had
+            -- the token silently deleted from its own arguments AND was promoted to an
+            -- interactive session. Anchor + single removal keeps the payload byte-exact.
+            local args_no_flag = args:gsub("%s*interactive%s*=%s*true%s*$", "")
+            local interactive = args_no_flag ~= args
             if interactive then
-                args = args:gsub("interactive%s*=%s*true", "")
+                args = args_no_flag
             end
             local cmd = utils.trim(args)
             if cmd == "" then
