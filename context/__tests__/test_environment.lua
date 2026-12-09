@@ -431,3 +431,235 @@ describe("builder integration with environment facts", function()
         end)
     end)
 end)
+-- ============================================================================
+-- STALENESS: disk-vs-runtime drift diagnostic
+-- ============================================================================
+--- Build a fake `find -printf '%T@ %p\n'` responder from { mtime, path } rows.
+-- File-scoped: shared by the scanner, accessor and additivity suites below.
+local function fake_find(rows)
+    return function()
+        local out = {}
+        for _, r in ipairs(rows or {}) do out[#out + 1] = r[1] .. " " .. r[2] end
+        if #out == 0 then return "" end
+        return table.concat(out, "\n") .. "\n"
+    end
+end
+describe("utils.staleness scanner", function()
+    local staleness = require("utils.staleness")
+    it("stamps process_start once, at module load", function()
+        assert.is_number(staleness.process_start)
+    end)
+    it("returns an empty list when nothing is newer than process_start", function()
+        local calls = 0
+        with_probes({ popen = function() calls = calls + 1; return "" end }, function()
+            local files = staleness.scan({ root = "/abs/project", probe = env.probe })
+            assert.is_table(files)
+            assert.equals(0, #files)
+            assert.equals(1, calls, "exactly ONE batched subprocess per scan")
+        end)
+    end)
+    it("reports files newer than process_start, parsed from find output", function()
+        local seen_cmd
+        with_probes({ popen = function(cmd)
+            seen_cmd = cmd
+            return fake_find({ { "1796805278.59", "tools/shell.lua" }, { "1796806304.41", "test_file.lua" } })()
+        end }, function()
+            local files = staleness.scan({ root = "/abs/project", probe = env.probe })
+            assert.equals(2, #files)
+            assert.equals("tools/shell.lua", files[1].path)
+            assert.equals(1796805278.59, files[1].mtime)
+            -- The clock must come from the process-start stamp, not from a fresh os.time().
+            assert.is_truthy(seen_cmd:find("-newermt @" .. staleness.process_start, 1, true),
+                "the epoch filter must be anchored to process_start")
+        end)
+    end)
+    it("excludes .bak, lua_modules/ and .git/", function()
+        with_probes({ popen = fake_find({
+            { "1.0", "tools/shell.lua.bak" },
+            { "1.0", "lua_modules/foo/bar.lua" },
+            { "1.0", ".git/hooks/x.lua" },
+            { "1.0", "tools/shell.lua" },
+        }) }, function()
+            local files = staleness.scan({ root = "/abs/project", probe = env.probe })
+            assert.equals(1, #files)
+            assert.equals("tools/shell.lua", files[1].path)
+        end)
+    end)
+    it("ignores paths outside the scanned roots", function()
+        with_probes({ popen = fake_find({
+            { "1.0", "context/environment.lua" },
+            { "1.0", "tools/shell.lua" },
+        }) }, function()
+            local files = staleness.scan({ root = "/abs/project", probe = env.probe })
+            assert.equals(1, #files, "only top-level files and tools/ are scanned")
+        end)
+    end)
+    it("caps reported paths so the block cannot blow up the prompt", function()
+        local rows = {}
+        for i = 1, 9 do rows[#rows + 1] = { tostring(i), "tools/f" .. i .. ".lua" } end
+        with_probes({ popen = fake_find(rows) }, function()
+            local rep = staleness.report({ root = "/abs/project", probe = env.probe })
+            assert.equals(9, rep.count, "count reflects the TOTAL, not the capped list")
+            assert.equals(5, #rep.files)
+            assert.equals(4, rep.overflow)
+        end)
+    end)
+    it("degrades to an empty list when the probe explodes (never raises, never prints)", function()
+        local real_write = io.write
+        local captured = {}
+        io.write = function(...) table.insert(captured, tostring((...))) return true end
+        local ok, err = pcall(function()
+            with_probes({ popen = function() error("popen unavailable") end }, function()
+                assert.equals(0, #staleness.scan({ root = "/abs/project", probe = env.probe }))
+                local rep = staleness.report({ root = "/abs/project", probe = env.probe })
+                assert.equals(0, rep.count)
+                assert.equals(0, #rep.files)
+            end)
+        end)
+        io.write = real_write
+        assert.is_true(ok, tostring(err))
+        assert.equals(0, #captured, "diagnostic must stay silent on degradation")
+    end)
+    it("returns an empty list when no probe seam is reachable", function()
+        local files = staleness.scan({ root = "/abs/project", probe = { popen = nil } })
+        assert.is_table(files)
+        assert.equals(0, #files)
+    end)
+    it("tolerates hostile roots without raising", function()
+        local hosts = { nil, "", "/", "///" }
+        with_probes({ popen = fake_find({ { "1.0", "tools/shell.lua" } }) }, function()
+            for i, root in ipairs(hosts) do
+                local ok = pcall(staleness.scan, { root = root, probe = env.probe })
+                assert.is_true(ok, "scan must not raise for root #" .. i)
+            end
+        end)
+    end)
+end)
+describe("context.environment staleness_line", function()
+    it("returns an empty string when nothing is stale", function()
+        with_probes({ popen = function() return "" end }, function()
+            assert.equals("", env.staleness_line(make_ctx()))
+        end)
+    end)
+    it("emits the stale_sources line naming the drifted files", function()
+        with_probes({ popen = fake_find({ { "1.0", "tools/shell.lua" } }) }, function()
+            local line = env.staleness_line(make_ctx({ config = { PROJECT_ROOT = "/abs/project" } }))
+            assert.is_truthy(line:find("stale_sources: 1 file(s) newer than the running process", 1, true))
+            assert.is_truthy(line:find("restart required", 1, true))
+            assert.is_truthy(line:find("tools/shell.lua", 1, true))
+        end)
+    end)
+    it("caches within a turn: repeated calls spawn no processes", function()
+        local calls = 0
+        with_probes({ popen = function() calls = calls + 1; return "1.0 tools/shell.lua\n" end }, function()
+            local ctx = make_ctx({ config = { PROJECT_ROOT = "/abs/project", ENV_TTL_SECONDS = 60 } })
+            env.staleness_line(ctx)
+            local after_first = calls
+            env.staleness_line(ctx)
+            env.staleness_line(ctx)
+            assert.equals(0, calls - after_first, "same turn must not re-spawn")
+        end)
+    end)
+    it("tolerates a nil ctx", function()
+        assert.equals("", env.staleness_line(nil))
+    end)
+end)
+describe("staleness additivity and regression guards", function()
+    local builder = require("context.builder")
+    local function make_full_ctx(config)
+        return {
+            config = config or { PROJECT_ROOT = "/abs/project" },
+            flow_config = {
+                storage = { include_pinned_in_recency = false },
+                context_injection = { reasoning_echo = { enabled = false } },
+                token_estimation = { chars_per_token = 3.5 },
+            },
+            knowledge_base = {}, file_states = {}, pinned_files = {}, turn_requested_files = {},
+            promoted_files = {}, execution_plan = {}, last_actions = {}, search_history = {},
+            recent_tool_outputs = {}, thoughts = {}, current_turn = 4,
+        }
+    end
+    --- Probe responder that answers git AND the staleness scan independently.
+    local function probes_with(stale_rows)
+        return function(cmd)
+            if cmd:find("-newermt", 1, true) then
+                if not stale_rows or #stale_rows == 0 then return "" end
+                local out = {}
+                for _, r in ipairs(stale_rows) do out[#out + 1] = r[1] .. " " .. r[2] end
+                return table.concat(out, "\n") .. "\n"
+            end
+            if cmd:find("is%-inside%-work%-tree") then return "true\n" end
+            if cmd:find("abbrev%-ref") then return "main\n" end
+            return "3\n"
+        end
+    end
+    it("GUARD: volatile_line() is unchanged by the staleness work", function()
+        with_probes({ popen = probes_with({ { "1.0", "tools/shell.lua" } }) }, function()
+            assert.equals("git: branch=main, dirty=3 (as of turn 7)",
+                env.volatile_line(make_ctx({ current_turn = 7 })))
+        end)
+    end)
+    it("GUARD: render() stays byte-identical across turns even with stale files on disk", function()
+        with_probes({ popen = probes_with({ { "1.0", "tools/shell.lua" } }) }, function()
+            local early = env.render(make_ctx({ current_turn = 1, config = { PROJECT_ROOT = "/abs/project" } }))
+            local late = env.render(make_ctx({ current_turn = 99, config = { PROJECT_ROOT = "/abs/project" } }))
+            assert.equals(early, late, "staleness must never enter the KV-cache prefix")
+            assert.is_nil(early:find("stale_sources", 1, true),
+                "stale_sources must NOT leak into render() -- that would force a cache miss every turn")
+        end)
+    end)
+    it("GUARD: recency block is byte-identical when the scan finds nothing", function()
+        with_probes({ popen = probes_with(nil) }, function()
+            local ctx = make_full_ctx()
+            local recency = builder.get_recency_block(ctx, {}, "")
+            assert.is_nil(recency:find("<staleness>", 1, true), "zero stale files => no block at all")
+            assert.is_nil(recency:find("stale_sources", 1, true))
+            -- The pre-existing volatile block must still be there, untouched.
+            assert.is_truthy(recency:find("<environment_volatile>", 1, true))
+            assert.is_truthy(recency:find("git: branch=main, dirty=3 %(as of turn 4%)"))
+        end)
+    end)
+    it("adds ONLY the staleness block when files are stale", function()
+        with_probes({ popen = probes_with({ { "1.0", "tools/shell.lua" } }) }, function()
+            local ctx = make_full_ctx()
+            local recency = builder.get_recency_block(ctx, {}, "")
+            assert.is_truthy(recency:find("<staleness>", 1, true))
+            -- Plain find: the literal parentheses must NOT be treated as a Lua pattern class.
+            assert.is_truthy(recency:find("stale_sources: 1 file(s)", 1, true))
+            -- Removing the new block must restore the original content exactly.
+            -- NOTE: two pattern traps, both hit while writing this assertion:
+            --  1. Lua's '.' does NOT match a newline, and the block body spans two lines (the
+            --     file list is appended on its own line), so the body needs a character class.
+            --  2. With an empty execution_plan/last_actions and pinned files disabled, the
+            --     staleness block is the LAST part, so there is NO trailing newline after the
+            --     closing tag. The trailing '\n' must therefore be optional ('\n?').
+            local stripped = recency:gsub("<staleness>\n[%s%S]-\n</staleness>\n?", "")
+            assert.is_nil(stripped:find("<staleness>", 1, true))
+            assert.is_nil(stripped:find("stale_sources", 1, true))
+            assert.is_truthy(stripped:find("<environment_volatile>", 1, true))
+        end)
+    end)
+    it("places the staleness block before pinned files so truncation keeps it", function()
+        with_probes({ popen = probes_with({ { "1.0", "tools/shell.lua" } }) }, function()
+            local ctx = make_full_ctx()
+            ctx.flow_config.storage.include_pinned_in_recency = true
+            ctx.pinned_files["src/main.lua"] = true
+            ctx.knowledge_base["src/main.lua"] = "local x = 1\n"
+            local recency = builder.get_recency_block(ctx, {}, "")
+            local stale_at = recency:find("<staleness>", 1, true)
+            local file_at = recency:find('<file_context path="src/main.lua"', 1, true)
+            assert.is_truthy(stale_at and file_at)
+            assert.is_true(stale_at < file_at, "staleness must precede pinned file content")
+        end)
+    end)
+    it("never leaks staleness into the system prompt", function()
+        with_probes({ popen = probes_with({ { "1.0", "tools/shell.lua" } }) }, function()
+            local ctx = make_full_ctx()
+            local prompt = builder.get_system_prompt(ctx, {
+                prompt_file = "prompts/coder.md", allowed_tools = { "shell" },
+            })
+            assert.is_nil(prompt:find("stale_sources", 1, true),
+                "the system prompt is the KV-cache prefix and must stay free of per-turn drift")
+        end)
+    end)
+end)

@@ -210,6 +210,65 @@ function M.volatile_line(ctx)
 end
 
 -- ============================================================================
+-- STALENESS (disk vs. running-process drift)
+-- ============================================================================
+--- Source files newer than the RUNNING process, as one line. "" when nothing is stale.
+--
+-- WHY IT IS A SEPARATE ACCESSOR: this process is long-lived and there is no hot-reload, so a
+-- module edited on disk is still executing its OLD image from package.loaded. A test suite
+-- spawns a fresh interpreter, reads the fixed source and goes green while the live agent keeps
+-- misbehaving. This line makes that gap visible.
+-- It is deliberately NOT folded into volatile_facts()/volatile_line() (both pinned by exact
+-- equality in the tests) and NOT into render()/static_facts() (those feed the KV-cache prefix).
+--
+-- Caching rides the SAME discipline as the volatile facts: at most one scan per turn AND at
+-- most one per ENV_TTL_SECONDS, so no fresh subprocess is spawned per turn.
+-- @return string line, or "" when nothing is stale / the scan is unavailable. Never raises.
+function M.staleness_line(ctx)
+    if type(ctx) ~= "table" then return "" end
+    local cfg = cfg_of(ctx)
+    local ttl = tonumber(cfg.ENV_TTL_SECONDS) or 60
+    if ttl <= 0 then ttl = 60 end
+    local turn = rawget(ctx, "current_turn")
+    local cache = rawget(ctx, "_env_staleness")
+    -- At most one recomputation per turn, regardless of TTL.
+    if type(cache) == "table" and cache.turn ~= nil and cache.turn == turn then
+        return cache.value or ""
+    end
+    -- Respect the TTL window before spending another process spawn.
+    if type(cache) == "table" and type(cache.ts) == "number" and (os.time() - cache.ts) < ttl then
+        rawset(ctx, "_env_staleness", { value = cache.value or "", turn = turn, ts = cache.ts })
+        return cache.value or ""
+    end
+    local value = ""
+    local ok = pcall(function()
+        local st = require("utils.staleness")
+        if type(st) ~= "table" or type(st.report) ~= "function" then return end
+        -- Pass the probe table by REFERENCE: field lookups happen at call time, so swapping
+        -- M.probe.popen in tests is observed without any extra seam.
+        local rep = st.report({ root = (cfg.PROJECT_ROOT or "."), probe = M.probe })
+        if type(rep) ~= "table" or type(rep.count) ~= "number" or rep.count <= 0 then return end
+        local names = {}
+        for _, f in ipairs(rep.files or {}) do
+            if type(f) == "table" and f.path then names[#names + 1] = tostring(f.path) end
+        end
+        local line = string.format(
+            "stale_sources: %d file(s) newer than the running process "
+            .. "-- restart required for tool changes to take effect", rep.count)
+        if #names > 0 then
+            line = line .. "\n  " .. table.concat(names, ", ")
+            if (rep.overflow or 0) > 0 then
+                line = line .. string.format(", ...and %d more", rep.overflow)
+            end
+        end
+        value = line
+    end)
+    if not ok then value = "" end
+    rawset(ctx, "_env_staleness", { value = value, turn = turn, ts = os.time() })
+    return value
+end
+
+-- ============================================================================
 -- RENDER
 -- ============================================================================
 --- Assemble the ENVIRONMENT section for the system prompt.

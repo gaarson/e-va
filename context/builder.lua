@@ -152,6 +152,19 @@ function M.get_recency_block(ctx, already_present_paths, doc_block)
             table.insert(parts, "<environment_volatile>\n" .. line .. "\n</environment_volatile>")
         end
     end
+    -- [STALENESS] Disk-vs-runtime drift. This process is long-lived and has no hot-reload, so a
+    -- tool handler edited on disk is STILL executing its old image from package.loaded: a fresh
+    -- interpreter's test suite goes green while the live agent keeps running the old code. This
+    -- block is the only thing that makes that gap visible to the agent.
+    -- Kept on the SAME side of the pinned files as the volatile block so truncation-from-end
+    -- sacrifices optional blocks first. Emitted ONLY when the scan finds something -- with zero
+    -- stale files the recency block stays byte-identical to before.
+    do
+        local ok, line = pcall(env.staleness_line, ctx)
+        if ok and type(line) == "string" and line ~= "" then
+            table.insert(parts, "<staleness>\n" .. line .. "\n</staleness>")
+        end
+    end
     -- System state
     if ctx.execution_plan and #ctx.execution_plan > 0 then
         table.insert(parts, "<execution_plan>\n" .. M.get_plan_text(ctx) .. "\n</execution_plan>")
