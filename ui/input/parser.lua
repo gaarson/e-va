@@ -45,7 +45,7 @@ function M.process_byte(state, b, utf8, term_width)
                     return 'redraw'
                 end
             end
-        elseif b >= 48 and b <= 59 then
+        elseif b >= 48 and b <= 57 then  -- ASCII digits only
             state.esc_buf = esc_buf .. string.char(b)
         else
             state.esc_state = 0
@@ -207,6 +207,26 @@ function M.process_byte(state, b, utf8, term_width)
             return 'redraw'
         end
         return nil
+    elseif b == 1 then  -- Ctrl+A: move to beginning of line
+        state.cur_pos = 1
+        return 'redraw'
+    elseif b == 5 then  -- Ctrl+E: move to end of line
+        state.cur_pos = utf8.char_count(cur_line) + 1
+        return 'redraw'
+    elseif b == 23 then -- Ctrl+W: delete previous word
+        local new_line, new_pos = utf8.delete_word_before(cur_line, cur_pos)
+        state.cur_line = new_line
+        state.cur_pos  = new_pos
+        return 'redraw'
+    elseif b == 11 then -- Ctrl+K: kill to end of line
+        state.cur_line = string.sub(cur_line, 1, utf8.byte_pos_of_char(cur_line, cur_pos) - 1)
+        return 'redraw'
+    elseif b == 21 then -- Ctrl+U: clear the whole line
+        state.cur_line = ""
+        state.cur_pos  = 1
+        return 'redraw'
+    elseif b == 12 then -- Ctrl+L: force a full redraw
+        return 'redraw'
     elseif b >= 32 and b < 127 then
         if state.hist_idx > 0 then state.hist_idx = 0; state.hist_branch = nil end
         state.cur_line = utf8.insert_char_at(cur_line, cur_pos, string.char(b))
