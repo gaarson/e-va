@@ -185,6 +185,8 @@ function M.confirm(prompt, default)
     io.write(colors.cyan .. prompt .. ' ' .. choices .. ': ' .. colors.reset)
     io.stdout:flush()
     local ans = io.read('*l')
+    -- Restore canonical mode: we switched away from it above and must not leak it.
+    if tty.is_tty then os.execute('stty sane 2>/dev/null') end
     if ans then
         -- Strip control characters (backspace 0x7F, DEL, etc.) that may leak from stdio buffer
         ans = ans:gsub('%c', '')
@@ -200,6 +202,8 @@ function M.confirm_with_reason(prompt, default)
     io.write(colors.cyan .. prompt .. ' ' .. choices .. ' (or type reason to deny): ' .. colors.reset)
     io.stdout:flush()
     local ans = io.read('*l')
+    -- Restore canonical mode: we switched away from it above and must not leak it.
+    if tty.is_tty then os.execute('stty sane 2>/dev/null') end
     if ans then
         ans = ans:gsub('%c', '')
     end

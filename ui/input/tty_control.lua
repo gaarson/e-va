@@ -5,12 +5,33 @@
 local tty = require('ui.tty')
 
 local M = {}
-
+-- Terminal settings captured before entering raw mode, so they can be
+-- replayed verbatim on restore instead of being reset to stty defaults.
+M.saved_settings = nil
+--- Wraps a saved stty string in single quotes so the shell passes it literally.
+-- Embedded single quotes are escaped using the '\'' idiom.
+local function quote(s)
+    return "'" .. (s:gsub("'", "'\\''")) .. "'"
+end
 function M.raw_enable()
+    -- Capture the user's current settings before we clobber them.
+    local f = io.popen('stty -g 2>/dev/null')
+    if f then
+        local sz = f:read('*l')
+        f:close()
+        if sz and sz:match('%S') then
+            M.saved_settings = sz:gsub('%s+$', '')
+        end
+    end
     os.execute('stty raw -echo -icanon min 1 time 0 2>/dev/null')
 end
 function M.raw_restore()
-    os.execute('stty sane 2>/dev/null')
+    if M.saved_settings then
+        os.execute('stty ' .. quote(M.saved_settings) .. ' 2>/dev/null')
+    else
+        os.execute('stty sane 2>/dev/null')
+    end
+    M.saved_settings = nil
 end
 --- Drains any pending bytes from the stdin buffer.
 -- In non-TTY mode this is a no-op. In TTY mode, temporarily sets
