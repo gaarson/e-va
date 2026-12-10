@@ -6,6 +6,12 @@ local utf8 = require('ui.input.utf8')
 
 local M = {}
 
+-- Маркер в начале строки-продолжения, по образцу showbreak в vim: показывает,
+-- что строка является продолжением логической строки выше, а не новой строкой.
+-- Ширина считается в колонках отображения и вычитается из ёмкости переноса.
+M.WRAP_MARKER       = "↪ "
+M.WRAP_MARKER_WIDTH = 2
+
 function M.full_redraw(state, term_width, term_height)
     local all_lines = {}
     for _, l in ipairs(state.lines) do table.insert(all_lines, l) end
@@ -13,9 +19,22 @@ function M.full_redraw(state, term_width, term_height)
     table.insert(all_lines, state.cur_line)
     for _, l in ipairs(state.lines_below) do table.insert(all_lines, l) end
 
+    -- Продолжающиеся строки несут маркер, поэтому вмещают меньше колонок.
+    local marker_width = M.WRAP_MARKER_WIDTH
+    if term_width <= marker_width + 1 then marker_width = 0 end
+    local cont_capacity = term_width - marker_width
+
     local screen_lines = {}
+    local screen_widths = {}
+    local screen_cont   = {}
     local cursor_screen_row = 1
     local cursor_screen_col = 1
+
+    local function push(text, width, is_cont)
+        table.insert(screen_lines, text)
+        table.insert(screen_widths, width)
+        table.insert(screen_cont, is_cont)
+    end
     
     for i, line in ipairs(all_lines) do
         local chars = {}
@@ -27,7 +46,7 @@ function M.full_redraw(state, term_width, term_height)
         end
         
         if #chars == 0 then
-            table.insert(screen_lines, "")
+            push("", 0, false)
             if i == cur_line_idx then
                 cursor_screen_row = #screen_lines
                 cursor_screen_col = 1
@@ -35,29 +54,32 @@ function M.full_redraw(state, term_width, term_height)
         else
             local current_chunk = ""
             local chunk_len = 0
-            
+            local is_first_row = true
+
             for c_idx = 1, #chars + 1 do
+                local cap = is_first_row and term_width or cont_capacity
                 if i == cur_line_idx and c_idx == state.cur_pos then
                     cursor_screen_row = #screen_lines + 1
-                    cursor_screen_col = chunk_len + 1
+                    cursor_screen_col = chunk_len + 1 + (is_first_row and 0 or marker_width)
                 end
                 
                 if c_idx <= #chars then
                     current_chunk = current_chunk .. chars[c_idx]
                     chunk_len = chunk_len + 1
                     
-                    if chunk_len == term_width then
-                        table.insert(screen_lines, current_chunk)
+                    if chunk_len == cap then
+                        push(current_chunk, chunk_len, not is_first_row)
                         current_chunk = ""
                         chunk_len = 0
+                        is_first_row = false
                     end
                 end
             end
             
             if chunk_len > 0 then
-                table.insert(screen_lines, current_chunk)
+                push(current_chunk, chunk_len, not is_first_row)
             elseif current_chunk == "" and (i == cur_line_idx and state.cur_pos == #chars + 1) then
-                 table.insert(screen_lines, "")
+                push("", 0, not is_first_row)
             end
         end
     end
@@ -101,10 +123,11 @@ function M.full_redraw(state, term_width, term_height)
     
     -- Рисуем все строки окна
     for i = start_idx, end_idx do
-        local row = screen_lines[i]
-        io.write(row)
+        -- На слишком узких терминалах marker_width обнулён: маркер не пишем.
+        if marker_width > 0 and screen_cont[i] then io.write(M.WRAP_MARKER) end
+        io.write(screen_lines[i])
         -- Полная строка оставляет курсор на последней колонке: EL стёр бы этот символ.
-        if utf8.char_count(row) < term_width then
+        if screen_widths[i] + (screen_cont[i] and marker_width or 0) < term_width then
             io.write("\27[K")
         end
         if i < end_idx then

@@ -229,3 +229,76 @@ describe("ui/input/render.lua - autowrap handling", function()
         assert.equals(1, el)
     end)
 end)
+
+describe("ui/input/render.lua - wrap marker", function()
+    local captured
+    local orig_write, orig_stdout
+    local ESC = string.char(27)
+
+    local function output()
+        return table.concat(captured)
+    end
+
+    before_each(function()
+        captured = {}
+        orig_write  = io.write
+        orig_stdout = io.stdout
+        io.write = function(chunk)
+            table.insert(captured, tostring(chunk))
+            return #tostring(chunk)
+        end
+        io.stdout = { flush = function() end }
+    end)
+
+    after_each(function()
+        io.write  = orig_write
+        io.stdout = orig_stdout
+    end)
+
+    it("declares a marker whose width matches its display width", function()
+        assert.equals(utf8.char_count(render.WRAP_MARKER), render.WRAP_MARKER_WIDTH)
+    end)
+
+    it("marks continuation rows", function()
+        local state = make_state({ cur_line = string.rep("x", 25), cur_pos = 26 })
+        render.full_redraw(state, 20, 24)
+        assert.is_true(output():find(render.WRAP_MARKER .. string.rep("x", 5), 1, true) ~= nil)
+    end)
+
+    it("does not mark a line that fits", function()
+        local state = make_state({ cur_line = "hello", cur_pos = 6 })
+        render.full_redraw(state, 80, 24)
+        assert.is_nil(output():find(render.WRAP_MARKER, 1, true))
+    end)
+
+    it("fits term_width minus marker width on continuation rows", function()
+        local state = make_state({ cur_line = string.rep("x", 45), cur_pos = 46 })
+        render.full_redraw(state, 20, 24)
+        local out = output()
+        local cont = 20 - render.WRAP_MARKER_WIDTH
+        assert.is_true(out:find(render.WRAP_MARKER .. string.rep("x", cont), 1, true) ~= nil)
+        assert.is_true(out:find(render.WRAP_MARKER .. string.rep("x", 7), 1, true) ~= nil)
+        assert.equals(3, state.drawn_rows)
+    end)
+
+    it("suppresses the marker on very narrow terminals", function()
+        local state = make_state({ cur_line = string.rep("x", 10), cur_pos = 11 })
+        render.full_redraw(state, 3, 24)
+        assert.is_nil(output():find(render.WRAP_MARKER, 1, true))
+    end)
+
+    it("offsets the cursor column by the marker width", function()
+        local state = make_state({ cur_line = string.rep("x", 25), cur_pos = 21 })
+        render.full_redraw(state, 20, 24)
+        local col = 1 + render.WRAP_MARKER_WIDTH
+        assert.is_true(output():find(ESC .. "[" .. col .. "G", 1, true) ~= nil)
+    end)
+
+    it("keeps every wrapped character", function()
+        local state = make_state({ cur_line = string.rep("x", 45), cur_pos = 46 })
+        render.full_redraw(state, 20, 24)
+        local total = 0
+        for seg in output():gmatch("x+") do total = total + #seg end
+        assert.equals(45, total)
+    end)
+end)
