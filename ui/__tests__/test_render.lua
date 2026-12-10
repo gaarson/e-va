@@ -145,3 +145,87 @@ describe('ui/input/render.lua', function()
         assert.equals(6, utf8.char_count('Привет'))
     end)
 end)
+
+describe("ui/input/render.lua - autowrap handling", function()
+    local captured
+    local orig_write, orig_stdout
+
+    local function output()
+        return table.concat(captured)
+    end
+
+    before_each(function()
+        captured = {}
+        orig_write  = io.write
+        orig_stdout = io.stdout
+        io.write = function(chunk)
+            table.insert(captured, tostring(chunk))
+            return #tostring(chunk)
+        end
+        io.stdout = { flush = function() end }
+    end)
+
+    after_each(function()
+        io.write  = orig_write
+        io.stdout = orig_stdout
+    end)
+
+    it("disables autowrap before drawing", function()
+        local state = make_state({ cur_line = "hello", cur_pos = 6 })
+        render.full_redraw(state, 80, 24)
+        assert.is_true(output():find("\27[?7l", 1, true) ~= nil)
+    end)
+
+    it("restores autowrap after drawing", function()
+        local state = make_state({ cur_line = "hello", cur_pos = 6 })
+        render.full_redraw(state, 80, 24)
+        local out = output()
+        local off = out:find("\27[?7l", 1, true)
+        local on  = out:find("\27[?7h", 1, true)
+        assert.is_not_nil(off)
+        assert.is_not_nil(on)
+        assert.is_true(on > off)
+    end)
+
+    it("restores autowrap only after all row content is written", function()
+        local state = make_state({ cur_line = "hello", cur_pos = 6 })
+        render.full_redraw(state, 80, 24)
+        local out = output()
+        assert.is_true(out:find("\27[?7h", 1, true) > out:find("hello", 1, true))
+    end)
+
+    it("clears the screen before drawing rows", function()
+        local state = make_state({ cur_line = "hello", cur_pos = 6 })
+        render.full_redraw(state, 80, 24)
+        local out = output()
+        assert.is_true(out:find("\27[J", 1, true) < out:find("hello", 1, true))
+    end)
+
+    it("does not erase a full-width row", function()
+        -- A row of exactly term_width chars leaves the cursor on the last
+        -- column; emitting EL there would delete the character just drawn.
+        local state = make_state({
+            lines    = { string.rep("x", 20) },
+            cur_line = "hi",
+            cur_pos  = 3,
+        })
+        render.full_redraw(state, 20, 24)
+        local el = 0
+        for _ in output():gmatch("\27%[K") do el = el + 1 end
+        assert.equals(1, el)
+    end)
+
+    it("erases a partial row", function()
+        local state = make_state({ cur_line = "hello", cur_pos = 6 })
+        render.full_redraw(state, 80, 24)
+        assert.is_true(output():find("\27[K", 1, true) ~= nil)
+    end)
+
+    it("keeps the last character of a wrapped full row", function()
+        local state = make_state({ cur_line = string.rep("x", 25), cur_pos = 26 })
+        render.full_redraw(state, 20, 24)
+        local el = 0
+        for _ in output():gmatch("\27%[K") do el = el + 1 end
+        assert.equals(1, el)
+    end)
+end)

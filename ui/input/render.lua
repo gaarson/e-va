@@ -81,6 +81,11 @@ function M.full_redraw(state, term_width, term_height)
     local visible_rows = end_idx - start_idx + 1
     local visible_cursor_row = cursor_screen_row - state.scroll_top + 1
 
+    -- Отключаем автоперенос (DECAWM): терминал больше не переносит символы сам,
+    -- единственный перенос - явный CRLF ниже. Иначе терминал уходит в состояние
+    -- отложенного переноса, дублирует символы и ломает относительный учёт курсора.
+    io.write("\27[?7l")
+
     io.write('\27[?25l') -- Прячем курсор от мерцания
     
     -- Поднимаемся к началу области отрисовки (относительное перемещение)
@@ -88,19 +93,25 @@ function M.full_redraw(state, term_width, term_height)
         io.write(string.format('\27[%dA', state.drawn_cursor_row - 1))
     end
     io.write('\r') -- В первую колонку
+
+    -- Зачищаем всё до конца экрана ДО отрисовки: окно перерисовывается поверх,
+    -- остатки более высокого прошлого кадра снизу стираются. Курсор в начале строки,
+    -- поэтому ED не может задеть уже нарисованное.
+    io.write("\27[J")
     
     -- Рисуем все строки окна
     for i = start_idx, end_idx do
-        io.write(screen_lines[i])
-        io.write('\27[K') -- Очищаем хвост строки
+        local row = screen_lines[i]
+        io.write(row)
+        -- Полная строка оставляет курсор на последней колонке: EL стёр бы этот символ.
+        if utf8.char_count(row) < term_width then
+            io.write("\27[K")
+        end
         if i < end_idx then
             io.write('\r\n')
         end
     end
-    
-    -- Зачищаем весь мусор ниже нашей рабочей области
-    io.write('\27[J')
-    
+
     -- Курсор сейчас на последней отрисованной строке. Поднимаем его на нужное место
     local move_up = visible_rows - visible_cursor_row
     if move_up > 0 then
@@ -114,6 +125,8 @@ function M.full_redraw(state, term_width, term_height)
         io.write('\r')
     end
     
+    -- Возвращаем автоперенос для всего остального вывода.
+    io.write("\27[?7h")
     io.write('\27[?25h') -- Возвращаем курсор
     io.stdout:flush()
 
