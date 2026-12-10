@@ -11,8 +11,38 @@ local M = {}
 -- Ширина считается в колонках отображения и вычитается из ёмкости переноса.
 M.WRAP_MARKER       = "↪ "
 M.WRAP_MARKER_WIDTH = 2
-
-function M.full_redraw(state, term_width, term_height)
+--- Physical rows a single logical line occupies at the given terminal width.
+-- The prompt + hint line is written above the redraw window; if it wraps, the
+-- window must shrink by the same amount, otherwise the frame reaches the bottom
+-- of the pane, the terminal scrolls itself and the relative cursor accounting
+-- (drawn_rows / drawn_cursor_row) desynchronises.
+function M.prompt_rows(text, term_width)
+    if not text or text == '' then return 1 end
+    local w = term_width or 0
+    if w <= 0 then return 1 end
+    return math.max(1, math.ceil(utf8.char_count(text) / w))
+end
+--- True when the previous frame's cursor accounting can no longer be trusted.
+-- A tmux split/zoom resizes the pane underneath us: the terminal reflows and
+-- scrolls, so moving up state.drawn_cursor_row - 1 rows lands somewhere else
+-- entirely and ESC[J leaves the old frame behind as duplicated text.
+-- Before the first frame there is nothing to invalidate, so return false.
+function M.needs_hard_reset(state, term_width, term_height)
+    if not state.frame_width or not state.frame_height then return false end
+    return state.frame_width ~= term_width or state.frame_height ~= term_height
+end
+--- Absolute clear: wipes the whole pane and homes the cursor. Used when the
+-- pane geometry changed and relative erasure can no longer be trusted.
+function M.hard_clear()
+    io.write('\27[2J\27[H')
+    io.stdout:flush()
+end
+-- reserved_rows: сколько нижних строк занято чем-то ещё (например, строкой
+-- промпта). Окно отрисовки ограничивается avail = term_height - reserved_rows,
+-- иначе область перерисовки вылезает за низ панели, терминал скроллит сам,
+-- и относительный учёт курсора (drawn_rows/drawn_cursor_row) рассинхронизируется.
+function M.full_redraw(state, term_width, term_height, reserved_rows)
+    local avail = math.max(1, term_height - (reserved_rows or 0))
     local all_lines = {}
     for _, l in ipairs(state.lines) do table.insert(all_lines, l) end
     local cur_line_idx = #all_lines + 1
@@ -87,18 +117,17 @@ function M.full_redraw(state, term_width, term_height)
     local total_rows = #screen_lines
     state.scroll_top = state.scroll_top or 1
 
-    if total_rows <= term_height then
+    if total_rows <= avail then
         state.scroll_top = 1
     else
         if cursor_screen_row < state.scroll_top then
             state.scroll_top = cursor_screen_row
-        elseif cursor_screen_row >= state.scroll_top + term_height then
-            state.scroll_top = cursor_screen_row - term_height + 1
+        elseif cursor_screen_row >= state.scroll_top + avail then
+            state.scroll_top = cursor_screen_row - avail + 1
         end
     end
-
     local start_idx = state.scroll_top
-    local end_idx = math.min(total_rows, state.scroll_top + term_height - 1)
+    local end_idx = math.min(total_rows, state.scroll_top + avail - 1)
     
     local visible_rows = end_idx - start_idx + 1
     local visible_cursor_row = cursor_screen_row - state.scroll_top + 1
@@ -156,6 +185,10 @@ function M.full_redraw(state, term_width, term_height)
     -- Запоминаем текущее состояние для следующей перерисовки
     state.drawn_rows = visible_rows
     state.drawn_cursor_row = visible_cursor_row
+    -- Геометрия кадра: по ней следующий вызов решает, можно ли стирать старый
+    -- кадр относительными переходами или нужен полный сброс экрана.
+    state.frame_width  = term_width
+    state.frame_height = term_height
 end
 
 return M

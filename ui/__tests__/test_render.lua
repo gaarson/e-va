@@ -302,3 +302,140 @@ describe("ui/input/render.lua - wrap marker", function()
         assert.equals(45, total)
     end)
 end)
+describe("ui/input/render.lua - vertical budget", function()
+    local captured
+    local orig_write, orig_stdout
+    local function output()
+        return table.concat(captured)
+    end
+    before_each(function()
+        captured = {}
+        orig_write  = io.write
+        orig_stdout = io.stdout
+        io.write = function(chunk)
+            table.insert(captured, tostring(chunk))
+            return #tostring(chunk)
+        end
+        io.stdout = { flush = function() end }
+    end)
+    after_each(function()
+        io.write  = orig_write
+        io.stdout = orig_stdout
+    end)
+    -- Rows actually painted between hiding the cursor and restoring autowrap.
+    local function drawn_row_count()
+        local out = output()
+        local from = out:find("\27[?25l", 1, true)
+        local to   = out:find("\27[?7h", 1, true)
+        assert.is_not_nil(from)
+        assert.is_not_nil(to)
+        local window = out:sub(from, to)
+        local crlf = 0
+        for _ in window:gmatch("\r\n") do crlf = crlf + 1 end
+        return crlf + 1
+    end
+    it("never draws more than term_height - reserved_rows", function()
+        local lines = {}
+        for i = 1, 20 do lines[i] = "l" .. i end
+        local state = make_state({ lines = lines, cur_line = "last", cur_pos = 5 })
+        render.full_redraw(state, 80, 10, 1)
+        assert.is_true(drawn_row_count() <= 9)
+        assert.equals(9, state.drawn_rows)
+    end)
+    it("keeps the cursor row inside the reserved budget", function()
+        local lines = {}
+        for i = 1, 20 do lines[i] = "l" .. i end
+        local state = make_state({ lines = lines, cur_line = "last", cur_pos = 5 })
+        render.full_redraw(state, 80, 10, 1)
+        assert.is_true(state.drawn_cursor_row <= 9)
+    end)
+    it("produces identical output when reserved_rows is omitted or 0", function()
+        local lines = {}
+        for i = 1, 20 do lines[i] = "l" .. i end
+        local a = make_state({ lines = lines, cur_line = "last", cur_pos = 5 })
+        render.full_redraw(a, 80, 10)
+        local omitted = output()
+        captured = {}
+        local b = make_state({ lines = lines, cur_line = "last", cur_pos = 5 })
+        render.full_redraw(b, 80, 10, 0)
+        assert.equals(omitted, output())
+    end)
+    it("renders every row when content fits the available space", function()
+        local state = make_state({ lines = { "a", "b" }, cur_line = "c", cur_pos = 2 })
+        render.full_redraw(state, 80, 10, 1)
+        assert.equals(1, state.scroll_top)
+        assert.equals(3, state.drawn_rows)
+        local plain = strip_escapes(output())
+        assert.is_true(plain:find("a\r\nb\r\nc", 1, true) ~= nil)
+    end)
+    it("clamps the window to a single row when reserved_rows eats the screen", function()
+        local lines = {}
+        for i = 1, 20 do lines[i] = "l" .. i end
+        local state = make_state({ lines = lines, cur_line = "last", cur_pos = 5 })
+        render.full_redraw(state, 80, 1, 5)
+        assert.equals(1, state.drawn_rows)
+    end)
+end)
+describe("ui/input/render.lua - resize recovery", function()
+    local captured
+    local orig_write, orig_stdout
+    local function output()
+        return table.concat(captured)
+    end
+    before_each(function()
+        captured = {}
+        orig_write  = io.write
+        orig_stdout = io.stdout
+        io.write = function(chunk)
+            table.insert(captured, tostring(chunk))
+            return #tostring(chunk)
+        end
+        io.stdout = { flush = function() end }
+    end)
+    after_each(function()
+        io.write  = orig_write
+        io.stdout = orig_stdout
+    end)
+    it("reports no hard reset before the first frame", function()
+        local state = make_state({ cur_line = 'hi', cur_pos = 3 })
+        assert.is_false(render.needs_hard_reset(state, 80, 24))
+    end)
+    it("records the geometry of the frame it drew", function()
+        local state = make_state({ cur_line = 'hi', cur_pos = 3 })
+        render.full_redraw(state, 80, 24)
+        assert.equals(80, state.frame_width)
+        assert.equals(24, state.frame_height)
+    end)
+    it("reports no hard reset when geometry is unchanged", function()
+        local state = make_state({ cur_line = 'hi', cur_pos = 3 })
+        render.full_redraw(state, 80, 24)
+        assert.is_false(render.needs_hard_reset(state, 80, 24))
+    end)
+    it("reports a hard reset when the width changes", function()
+        local state = make_state({ cur_line = 'hi', cur_pos = 3 })
+        render.full_redraw(state, 80, 24)
+        assert.is_true(render.needs_hard_reset(state, 40, 24))
+    end)
+    it("reports a hard reset when the height changes", function()
+        local state = make_state({ cur_line = 'hi', cur_pos = 3 })
+        render.full_redraw(state, 80, 24)
+        assert.is_true(render.needs_hard_reset(state, 80, 10))
+    end)
+    it("emits an absolute clear and homes the cursor", function()
+        render.hard_clear()
+        local out = output()
+        assert.is_true(out:find("\27[2J", 1, true) ~= nil)
+        assert.is_true(out:find("\27[H", 1, true) ~= nil)
+    end)
+    it("counts one prompt row when the line fits", function()
+        assert.equals(1, render.prompt_rows("> (Ctrl+D submit, Ctrl+C cancel)", 80))
+    end)
+    it("counts wrapped prompt rows on a narrow pane", function()
+        assert.equals(4, render.prompt_rows(string.rep("a", 38), 10))
+    end)
+    it("never returns fewer than one prompt row", function()
+        assert.equals(1, render.prompt_rows("", 80))
+        assert.equals(1, render.prompt_rows(nil, 80))
+        assert.equals(1, render.prompt_rows("abc", 0))
+    end)
+end)

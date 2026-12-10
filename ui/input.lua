@@ -58,11 +58,16 @@ function M.read_text(prompt, prompt_color)
 
     tty_control.raw_enable()
     local ok, result = pcall(function()
-        io.write('\27[?2004h')
-        io.write(prompt_color .. prompt .. colors.reset)
-        io.write(colors.dim .. ' (Ctrl+D submit, Ctrl+C cancel)' .. colors.reset .. '\r\n')
-        io.stdout:flush()
-
+        -- Промпт печатается дважды: при старте и после полного сброса экрана,
+        -- поэтому он вынесен в переиспользуемую функцию.
+        local HINT = ' (Ctrl+D submit, Ctrl+C cancel)'
+        local function write_prompt()
+            io.write('\27[?2004h')
+            io.write(prompt_color .. prompt .. colors.reset)
+            io.write(colors.dim .. HINT .. colors.reset .. '\r\n')
+            io.stdout:flush()
+        end
+        write_prompt()
         local term_width, term_height = tty_control.get_term_size()
 
         local state = {
@@ -80,9 +85,47 @@ function M.read_text(prompt, prompt_color)
             drawn_rows  = 0,
             drawn_cursor_row = 1,
         }
-
+        -- Размер мог измениться (split/zoom в tmux) между нажатиями, поэтому
+        -- перечитываем его перед каждым кадром. При сбое 'stty size' остаёмся
+        -- на последней известной геометрии, а не прыгаем в 80x24.
+        local function refresh_size()
+            local w, h = tty_control.get_term_size(term_width, term_height)
+            term_width, term_height = w, h
+        end
+        -- The prompt+hint line wraps on narrow panes (tmux split), so it can eat
+        -- more than one physical row. Reserve exactly what it occupies, otherwise
+        -- the window reaches the pane bottom and the terminal scrolls itself.
+        local function reserved_rows()
+            return render.prompt_rows(prompt .. HINT, term_width)
+        end
+        local function draw_frame()
+            render.full_redraw(state, term_width, term_height, reserved_rows())
+        end
+        local function redraw()
+            refresh_size()
+            draw_frame()
+        end
+        -- Geometry changed under us (tmux split/zoom): the old frame cannot be
+        -- erased with relative moves, so wipe the pane and restart from a known
+        -- absolute state instead of painting over stale remnants.
+        local function hard_reset()
+            render.hard_clear()
+            state.drawn_rows = 0
+            state.drawn_cursor_row = 1
+            state.scroll_top = 1
+            write_prompt()
+            draw_frame()
+        end
+        local function repaint()
+            refresh_size()
+            if render.needs_hard_reset(state, term_width, term_height) then
+                hard_reset()
+            else
+                draw_frame()
+            end
+        end
         -- Первичная отрисовка пустой строки ввода
-        render.full_redraw(state, term_width, term_height)
+        redraw()
 
         while true do
             local ch = io.read(1)
@@ -104,7 +147,7 @@ function M.read_text(prompt, prompt_color)
                         end
                         local action = M._process_sequence(state, char_bytes, utf8, term_width)
                         if not state.is_pasting and action == 'redraw' then
-                            render.full_redraw(state, term_width, term_height)
+                            repaint()
                         end
                     else
                         local action = M._process_byte(state, b, utf8, term_width)
@@ -122,9 +165,9 @@ function M.read_text(prompt, prompt_color)
                             state.is_pasting = true
                         elseif action == 'end_paste' then
                             state.is_pasting = false
-                            render.full_redraw(state, term_width, term_height)
+                            repaint()
                         elseif not state.is_pasting and action == 'redraw' then
-                            render.full_redraw(state, term_width, term_height)
+                            repaint()
                         end
                     end
                 end

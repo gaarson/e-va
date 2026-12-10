@@ -51,7 +51,13 @@ function M.flush_input()
         os.execute('stty sane 2>/dev/null')
     end)
 end
-function M.get_term_size()
+--- Returns cols, rows for the current terminal.
+-- Optional fallback_w/fallback_h let the caller keep its last-known-good
+-- geometry when 'stty size' fails transiently, instead of snapping to 80x24
+-- in the middle of an edit. Zero-argument calls still default to 80x24.
+function M.get_term_size(fallback_w, fallback_h)
+    local def_w = fallback_w or 80
+    local def_h = fallback_h or 24
     local f = io.popen('stty size 2>/dev/null')
     if f then
         local sz = f:read('*l')
@@ -63,7 +69,7 @@ function M.get_term_size()
             end
         end
     end
-    return 80, 24
+    return def_w, def_h
 end
 
 return M
