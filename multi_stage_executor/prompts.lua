@@ -140,6 +140,11 @@ M.DEFAULT_GENERATE_USER = [[
 Generate the payload for this intent:
 {intent_text}
 {feedback_block}
+{tool_docs_block}
 Start immediately with the first line of the payload. End immediately after the last line.
 ]]
+-- [DOCS-LEDGER] {tool_docs_block} carries the full <tool_docs> block for the intended tool, rendered
+-- by prompt_builders.build_generate_user_message(). The worker never sees the main lane's recency
+-- block, so without this it would generate a payload blind to the tool's real argument contract.
+-- It is "" when no docs are available; parsers.render() substitutes an empty string, leaving no trace.
 return M

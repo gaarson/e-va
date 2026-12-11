@@ -5,6 +5,9 @@ local M = {}
 local utils = require("utils")
 local config_mod = require("context.config")
 local images = require("context.images")
+-- [ENV] Single source of truth for environment facts. render() is cached and cheap, so it is safe
+-- to call on every turn from get_system_prompt().
+local env = require("context.environment")
 --- Single injection strategy: stable_append (KV-cache friendly).
 --- Appends dynamic content as a separate user message at the end.
 local function _stable_append(messages, recency, digest)
@@ -48,7 +51,10 @@ function M.build_context(ctx, agent_name, agent_cfg, available_tokens)
     local estimate = function(t) return ctx:estimate_tokens(t, agent_cfg) end
     -- 1. Load history from the end FIRST (needed for deduplication)
     local overhead_estimate = math.ceil(#system_prompt / ctx.flow_config.token_estimation.chars_per_token)
-    local tools_manifest = require("tool_registry").generate_tool_manifest(agent_cfg.allowed_tools, agent_cfg)
+    -- [FIX4] get_system_prompt() above already generated this exact manifest for this turn;
+    -- reuse it instead of generating a second time (saves work + keeps cost accounting identical).
+    local tr = require("tool_registry")
+    local tools_manifest = ctx._last_manifest or tr.generate_tool_manifest(agent_cfg.allowed_tools, agent_cfg)
     local manifest_cost = estimate(tools_manifest)
     local chat_budget = math.max(0, available_tokens - overhead_estimate - manifest_cost - math.floor(available_tokens * 0.15)) -- 15% reserve for recency
     -- [MSV5:sticky-window] keep the prefix HEAD stable: move the window start in quanta,
@@ -74,7 +80,10 @@ function M.build_context(ctx, agent_name, agent_cfg, available_tokens)
     -- 3. Collect file paths already present in chat_buffer for deduplication
     local already_present_paths = extract_file_paths_from_chat_buffer(chat_buffer)
     -- 4. Estimate size of mandatory blocks (recency now knows about duplicates)
-    local recency = M.get_recency_block(ctx, already_present_paths)
+    -- [DOCS-LEDGER] collect deferred tool docs BEFORE assembling recency so they can be placed as
+    -- the FIRST part of the block and therefore survive truncation-from-end.
+    local doc_block, doc_items = M.collect_tool_docs(ctx, agent_name, agent_cfg)
+    local recency = M.get_recency_block(ctx, already_present_paths, doc_block)
     -- [MSV5:recency-cap] enforce the configured recency budget (was dead config)
     do
         local max_rec = (ctx.flow_config.context_injection or {}).max_recency_tokens or 4000
@@ -83,6 +92,10 @@ function M.build_context(ctx, agent_name, agent_cfg, available_tokens)
             recency = utils.utf8_safe_truncate(recency, cap_chars) .. "\n...[RECENCY TRUNCATED: budget reached; use read_file/read_chunk for full content]"
         end
     end
+    -- [DOCS-LEDGER] confirm delivery: only mark ledger entries as delivered when the doc text
+    -- actually survived into the final prompt string. Anything truncated away stays queued and is
+    -- retried on a later turn (bounded by max_attempts in confirm_tool_docs).
+    M.confirm_tool_docs(ctx, recency, doc_items)
     local recency_cost = estimate(recency)
     -- 5. Inject recency
     _stable_append(chat_buffer, recency, "")
@@ -120,9 +133,38 @@ end
 -- @param ctx ContextFlow instance
 -- @param already_present_paths optional set of file paths already in chat_buffer (to avoid duplication)
 -- @return string recency block content
-function M.get_recency_block(ctx, already_present_paths)
+function M.get_recency_block(ctx, already_present_paths, doc_block)
     already_present_paths = already_present_paths or {}
     local parts = {}
+    -- [DOCS-LEDGER] Tool documentation is emitted FIRST. build_context() truncates the recency
+    -- string from the END under a tight token budget, so anything placed at the front survives
+    -- while optional blocks (reasoning echo, promoted files) are sacrificed instead.
+    if doc_block and doc_block ~= "" then
+        table.insert(parts, doc_block)
+    end
+    -- [ENV] Volatile facts (git branch / dirty count), tagged with the turn they were sampled at.
+    -- Placed right after the tool docs so it survives truncation-from-end: only the blocks appended
+    -- later (reasoning echo, promoted files) are sacrificed under a tight budget. Emitted ONLY when
+    -- non-empty -- an unavailable git probe must not produce a line claiming anything about git.
+    do
+        local ok, line = pcall(env.volatile_line, ctx)
+        if ok and type(line) == "string" and line ~= "" then
+            table.insert(parts, "<environment_volatile>\n" .. line .. "\n</environment_volatile>")
+        end
+    end
+    -- [STALENESS] Disk-vs-runtime drift. This process is long-lived and has no hot-reload, so a
+    -- tool handler edited on disk is STILL executing its old image from package.loaded: a fresh
+    -- interpreter's test suite goes green while the live agent keeps running the old code. This
+    -- block is the only thing that makes that gap visible to the agent.
+    -- Kept on the SAME side of the pinned files as the volatile block so truncation-from-end
+    -- sacrifices optional blocks first. Emitted ONLY when the scan finds something -- with zero
+    -- stale files the recency block stays byte-identical to before.
+    do
+        local ok, line = pcall(env.staleness_line, ctx)
+        if ok and type(line) == "string" and line ~= "" then
+            table.insert(parts, "<staleness>\n" .. line .. "\n</staleness>")
+        end
+    end
     -- System state
     if ctx.execution_plan and #ctx.execution_plan > 0 then
         table.insert(parts, "<execution_plan>\n" .. M.get_plan_text(ctx) .. "\n</execution_plan>")
@@ -134,31 +176,6 @@ function M.get_recency_block(ctx, already_present_paths)
     local img_summary = images.get_image_summary(ctx)
     if img_summary ~= '' then
         table.insert(parts, '[VISUAL CONTEXT]\n' .. img_summary)
-    end
-    -- [MSV5:reasoning-echo] the agent's OWN previous reasoning: continue, don't re-derive
-    local rcfg = (ctx.flow_config.context_injection or {}).reasoning_echo or {}
-    if rcfg.enabled ~= false and ctx.thoughts and #ctx.thoughts > 0 then
-        local max_n = rcfg.max_thoughts or 1
-        local max_c = rcfg.max_chars or 1500
-        local max_age = rcfg.max_turn_age or 3
-        local picked = {}
-        for i = #ctx.thoughts, 1, -1 do
-            local th = ctx.thoughts[i]
-            local fresh = (not th.turn) or (not ctx.current_turn) or (ctx.current_turn - th.turn <= max_age)
-            local mine = (not th.agent) or (th.agent == ctx._current_agent)
-            if th.content and fresh and mine then
-                local c = th.content
-                if #c > max_c then c = utils.utf8_safe_truncate(c, max_c) .. "...[truncated]" end
-                table.insert(picked, 1, string.format("(turn %s) %s", tostring(th.turn or "?"), c))
-                if #picked >= max_n then break end
-            end
-        end
-        if #picked > 0 then
-            table.insert(parts, "<your_previous_reasoning>\n"
-                .. "This is YOUR OWN analysis from the previous turn. It is already done: do NOT repeat it, "
-                .. "do NOT re-derive it from scratch. Continue from these conclusions and act on the next step.\n"
-                .. table.concat(picked, "\n") .. "\n</your_previous_reasoning>")
-        end
     end
     -- Build set of execution_plan target files for full-content display
     local plan_target_files = {}
@@ -205,31 +222,162 @@ function M.get_recency_block(ctx, already_present_paths)
             end
         end
     end
+    -- [MSV5:reasoning-echo] the agent's OWN previous reasoning: continue, don't re-derive.
+    -- Emitted LAST so that when build_context truncates the recency string from the end under a
+    -- tight token budget, this optional block is sacrificed before user-pinned file content.
+    local rcfg = (ctx.flow_config.context_injection or {}).reasoning_echo or {}
+    if rcfg.enabled ~= false and ctx.thoughts and #ctx.thoughts > 0 then
+        local max_n = rcfg.max_thoughts or 1
+        -- [MSV5:reasoning-echo] cap resolution: nil / false / non-positive => NO per-thought cap,
+        -- the thought is replayed verbatim. A positive number still truncates via utf8_safe_truncate.
+        -- NOTE: context/config.lua ships max_chars = 1500 and deep_merge keeps it, so reaching this
+        -- branch requires an explicit opt-out (max_chars = false / 0) or a programmatically built rcfg.
+        local raw_c = rcfg.max_chars
+        local max_c = (type(raw_c) == "number" and raw_c > 0) and raw_c or nil
+        local max_age = rcfg.max_turn_age or 3
+        local picked = {}
+        for i = #ctx.thoughts, 1, -1 do
+            local th = ctx.thoughts[i]
+            local fresh = (not th.turn) or (not ctx.current_turn) or (ctx.current_turn - th.turn <= max_age)
+            local mine = (not th.agent) or (th.agent == ctx._current_agent)
+            if th.content and fresh and mine then
+                local c = th.content
+                if max_c and #c > max_c then c = utils.utf8_safe_truncate(c, max_c) .. "...[truncated]" end
+                table.insert(picked, 1, string.format("(turn %s) %s", tostring(th.turn or "?"), c))
+                if #picked >= max_n then break end
+            end
+        end
+        if #picked > 0 then
+            table.insert(parts, "<your_previous_reasoning>\n"
+                .. "This is YOUR OWN analysis from the previous turn. It is already done: do NOT repeat it, "
+                .. "do NOT re-derive it from scratch. Continue from these conclusions and act on the next step.\n"
+                .. table.concat(picked, "\n") .. "\n</your_previous_reasoning>")
+        end
+    end
     return table.concat(parts, "\n")
 end
 -- ============================================================================
--- SEARCH DIGEST
+-- [DOCS-LEDGER] Deferred tool documentation delivery
 -- ============================================================================
-function M.get_search_digest(ctx, max_tokens)
-    local div = ctx.flow_config.token_estimation.chars_per_token
-    local buf = {"\n=== SEARCH DIGEST ==="}
-    local tokens = 0
-    for q, res in pairs(ctx.search_history) do
-        table.insert(buf, "--- Query: " .. q .. " ---")
-        for line in res:gmatch("[^\r\n]+") do
-            local clean = line:match("[:-]%d+[:-]%s*(.+)$") or line
-            clean = clean:gsub("^%s+", ""):gsub("%s+", " ")
-            if clean ~= "" then
-                table.insert(buf, clean)
-                tokens = tokens + math.ceil(#clean / div)
-                if tokens >= max_tokens then
-                    table.insert(buf, "... [TRUNCATED] ...")
-                    return table.concat(buf, "\n")
+--- Pull queued tool docs out of ctx.tool_docs_pending and render them as one <tool_docs> block.
+-- Called at the START of context assembly so the result can be placed first in the recency block.
+-- Does NOT mutate the ledger: delivery is only confirmed by M.confirm_tool_docs() once we know the
+-- text survived truncation.
+-- @return string block ("" when nothing to deliver)
+-- @return table  items = { { tool, agent, rec } } for the confirm step
+function M.collect_tool_docs(ctx, agent_name, agent_cfg)
+    local icfg = ((ctx.flow_config or {}).context_injection or {})
+    local dcfg = icfg.tool_docs or {}
+    if dcfg.enabled == false then return "", {} end
+    local pending = rawget(ctx, "tool_docs_pending")
+    if type(pending) ~= "table" or #pending == 0 then return "", {} end
+    local max_n = (type(dcfg.max_docs_per_turn) == "number" and dcfg.max_docs_per_turn > 0) and dcfg.max_docs_per_turn or 4
+    local max_chars = (type(dcfg.max_doc_chars) == "number" and dcfg.max_doc_chars > 0) and dcfg.max_doc_chars or 6000
+    local max_pending = (type(dcfg.max_pending) == "number" and dcfg.max_pending > 0) and dcfg.max_pending or 8
+    -- Overflow guard: drop the OLDEST queued docs so the queue can never grow unbounded.
+    while #pending > max_pending do
+        table.remove(pending, 1)
+    end
+    local blocks, items = {}, {}
+    for i = 1, #pending do
+        local rec = pending[i]
+        if type(rec) == "table" and type(rec.doc) == "string" and rec.doc ~= "" then
+            local doc = rec.doc
+            if #doc > max_chars then
+                doc = utils.utf8_safe_truncate(doc, max_chars) .. "\n...[DOC TRUNCATED: budget reached]"
+            end
+            blocks[#blocks + 1] = doc
+            items[#items + 1] = { tool = rec.tool, agent = rec.agent, turn = rec.turn, rec = rec }
+            if #items >= max_n then break end
+        end
+    end
+    if #items == 0 then return "", {} end
+    local block = "<tool_docs_pending>\n"
+        .. "Documentation for the tool(s) you just invoked. It was withheld from the tool output so the\n"
+        .. "payload stayed intact. Follow these rules exactly.\n"
+        .. table.concat(blocks, "\n")
+        .. "\n</tool_docs_pending>"
+    return block, items
+end
+--- Resolve the agent name used as the ledger key for the context currently being built.
+-- NOTE: must be declared BEFORE confirm_tool_docs — Lua resolves locals lexically at compile time,
+-- so a later `local function` would leave this call bound to a nil global.
+local function agent_name_of(ctx)
+    return rawget(ctx, "_current_agent") or "_default"
+end
+--- Mark collected docs as delivered — but ONLY if their text is present in the final prompt.
+-- Confirmed entries are removed from the queue and flagged in the per-agent ledger so they are
+-- never re-queued. Unconfirmed entries stay queued (bounded retries) for a later turn.
+function M.confirm_tool_docs(ctx, recency, items)
+    if type(items) ~= "table" or #items == 0 then return end
+    local tr = require("tool_registry")
+    local pending = rawget(ctx, "tool_docs_pending")
+    if type(pending) ~= "table" then pending = {} end
+    local max_attempts = 3
+    local confirmed = {}
+    for _, item in ipairs(items) do
+        local doc = item.rec and item.rec.doc
+        -- Verify the doc really made it into the assembled prompt (marker + tool name).
+        local survived = false
+        if doc and type(recency) == "string" then
+            local marker = '<tool_docs name="' .. tostring(item.tool) .. '"'
+            survived = recency:find(marker, 1, true) ~= nil
+        end
+        if survived then
+            confirmed[#confirmed + 1] = item.tool
+            for i = #pending, 1, -1 do
+                if pending[i] == item.rec then table.remove(pending, i) end
+            end
+        else
+            -- Truncated away: keep queued but count the attempt so we cannot loop forever.
+            if item.rec then
+                item.rec.attempts = (item.rec.attempts or 0) + 1
+                if item.rec.attempts >= max_attempts then
+                    for i = #pending, 1, -1 do
+                        if pending[i] == item.rec then table.remove(pending, i) end
+                    end
+                    confirmed[#confirmed + 1] = item.tool -- give up, stop re-queueing
                 end
             end
         end
     end
-    return table.concat(buf, "\n")
+    if #confirmed > 0 and type(tr.confirm_docs_delivered) == "function" then
+        local ok, err = pcall(tr.confirm_docs_delivered, ctx, agent_name_of(ctx), confirmed)
+        if not ok then require("logger").warn("[DOCS-LEDGER] confirm_docs_delivered failed: " .. tostring(err)) end
+    end
+end
+--- [DOCS-LEDGER] Re-inject docs whose delivery was destroyed by history compaction/eviction.
+-- The sliding window and token-budget passes evict history messages without consulting the doc
+-- ledger, so a tool's documentation can silently vanish after it was marked delivered. This scan
+-- compares the ledger against what is actually still present in history and re-queues anything lost.
+-- @return number of entries re-queued
+function M.recheck_doc_eviction(ctx)
+    local per_agent = rawget(ctx, "_tools_first_call_seen")
+    if type(per_agent) ~= "table" then return 0 end
+    -- Build the set of tools whose <tool_docs> block is still visible anywhere in history.
+    local present = {}
+    for _, msgs in pairs(ctx.history or {}) do
+        for _, m in ipairs(msgs or {}) do
+            local c = m and m.content
+            if type(c) == "string" and c:find("<tool_docs", 1, true) then
+                for name in c:gmatch('<tool_docs name="([^"]+)"') do present[name] = true end
+            end
+        end
+    end
+    local requeued = 0
+    for _, seen in pairs(per_agent) do
+        if type(seen) == "table" then
+            for tool, entry in pairs(seen) do
+                if type(entry) == "table" and entry.delivered and not present[tool] then
+                    entry.delivered = false
+                    entry.queued = true
+                    entry.recheck_turn = rawget(ctx, "current_turn")
+                    requeued = requeued + 1
+                end
+            end
+        end
+    end
+    return requeued
 end
 -- ============================================================================
 -- SYSTEM PROMPT
@@ -237,8 +385,20 @@ end
 function M.get_system_prompt(ctx, agent_cfg)
     local prompt_text = M.load_prompt(ctx, agent_cfg.prompt_file)
     local tools_manifest = require("tool_registry").generate_tool_manifest(agent_cfg.allowed_tools, agent_cfg)
+    -- [FIX4] Publish the manifest for build_context() to reuse in the same turn.
+    ctx._last_manifest = tools_manifest
     local directives = M.get_engine_directives(ctx, agent_cfg)
-    return prompt_text .. "\n" .. directives .. "\n" .. tools_manifest
+    -- [ENV] Environment section sits between the engine directives and the tool manifest.
+    -- When render() yields nil/"" (no facts available, or any probe failure) NOTHING is inserted:
+    -- we never emit a placeholder or a guessed value.
+    local env_block = nil
+    do
+        local ok, block = pcall(env.render, ctx)
+        if ok and type(block) == "string" and block ~= "" then env_block = block end
+    end
+    return prompt_text .. "\n" .. directives
+        .. (env_block and ("\n" .. env_block) or "")
+        .. "\n" .. tools_manifest
 end
 -- ============================================================================
 -- ENGINE DIRECTIVES
@@ -330,74 +490,6 @@ function M.get_file_context(ctx, file_info)
         file_info.path, status, indented_content)
 end
 -- ============================================================================
--- MEMORY BLOCK
--- ============================================================================
-function M.get_memory_block(ctx, max_tokens)
-    max_tokens = max_tokens or 10000
-    local current_tokens = 0
-    local memory_parts = {}
-    if next(ctx.pinned_files) then
-        local pinned_parts = {"\n=== PINNED FILES ==="}
-        for path, _ in pairs(ctx.pinned_files) do
-            table.insert(pinned_parts, string.format("- %s", path))
-        end
-        local pinned_text = table.concat(pinned_parts, "\n")
-        local cost = ctx:estimate_tokens(pinned_text)
-        if current_tokens + cost < max_tokens then table.insert(memory_parts, pinned_text); current_tokens = current_tokens + cost end
-    end
-    local changes_text = M.get_changes_summary(ctx)
-    local cost = ctx:estimate_tokens(changes_text)
-    if current_tokens + cost < max_tokens then table.insert(memory_parts, changes_text); current_tokens = current_tokens + cost end
-    local insights_text = M.get_insights_summary(ctx)
-    cost = ctx:estimate_tokens(insights_text)
-    if current_tokens + cost < max_tokens then table.insert(memory_parts, insights_text); current_tokens = current_tokens + cost end
-    return table.concat(memory_parts, "\n")
-end
--- ============================================================================
--- REPORT
--- ============================================================================
-function M.get_report(ctx, agent_name)
-    local search_summary = ""
-    local count = 0
-    for _,_ in pairs(ctx.search_history) do count = count + 1 end
-    if count > 0 then search_summary = string.format("\n## SEARCH HISTORY\n(Cached %d queries)\n", count) end
-    local tree_content = ctx.file_tree or "(empty)"
-    if #tree_content > 30000 then
-        tree_content = tree_content:sub(1, 30000) .. "\n... [TREE TRUNCATED - USE ||| COMMAND |||\nexplore_tree:path:depth\n||| END_COMMAND ||| TO NAVIGATE]"
-    end
-    local tree_block = string.format("## PROJECT STRUCTURE (Current View)\n```text\n%s\n```\n", tree_content)
-    return string.format("# PROJECT CONTEXT\nRoot: %s\n---\n%s%s", ctx.flow_config.PROJECT_ROOT, tree_block, search_summary)
-end
--- ============================================================================
--- SYSTEM STATE XML
--- ============================================================================
-function M.build_system_state_xml(ctx)
-    local parts = {"<system_state>"}
-    if ctx.task_summary and ctx.task_summary ~= "" then
-        table.insert(parts, "  <task_summary>" .. ctx.task_summary .. "  </task_summary>")
-    end
-    if ctx.execution_plan and #ctx.execution_plan > 0 then
-        table.insert(parts, "  <execution_plan>" .. M.get_plan_text(ctx) .. "  </execution_plan>")
-    end
-    if #ctx.last_actions > 0 then
-        table.insert(parts, "  <last_actions>" .. M.get_actions_text(ctx) .. "  </last_actions>")
-    end
-    table.insert(parts, "</system_state>")
-    return table.concat(parts, "\n")
-end
--- ============================================================================
--- RECENCY TOOL OUTPUTS
--- ============================================================================
-function M.get_recency_tool_outputs(ctx)
-    if not ctx.recent_tool_outputs or #ctx.recent_tool_outputs == 0 then return "" end
-    local parts = {"\n<recent_tool_outputs>"}
-    for _, tool_out in ipairs(ctx.recent_tool_outputs) do
-        table.insert(parts, string.format("\n  <tool_output name=\"%s\">\n%s\n  </tool_output>", tool_out.tool, (tool_out.output or "")))
-    end
-    table.insert(parts, "\n</recent_tool_outputs>")
-    return table.concat(parts)
-end
--- ============================================================================
 -- IMAGE CONTENT PARTS
 -- ============================================================================
 function M.get_image_content_parts(ctx)
@@ -434,19 +526,6 @@ function M.get_insights_summary(ctx)
             if compressed ~= "" then table.insert(lines, compressed) end
         end
         table.insert(parts, string.format("- %s: %s", query, table.concat(lines, "; ")))
-    end
-    return table.concat(parts, "\n")
-end
--- ============================================================================
--- RECENT THOUGHTS TEXT
--- ============================================================================
-function M.get_recent_thoughts_text(ctx)
-    if not ctx.thoughts or #ctx.thoughts == 0 then return "" end
-    local parts = {"\n=== RECENT THOUGHTS ==="}
-    local start_idx = math.max(1, #ctx.thoughts - 140)
-    for i = start_idx, #ctx.thoughts do
-        table.insert(parts, "-----")
-        table.insert(parts, ctx.thoughts[i].content)
     end
     return table.concat(parts, "\n")
 end

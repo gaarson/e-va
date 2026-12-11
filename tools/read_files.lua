@@ -2,6 +2,7 @@ local utils = require("utils")
 
 local READ_FILES_MANIFEST = {
     is_mutation = false,
+    args_format = 'raw: <comma-separated paths>',
     validate_payload = function(payload)
         if not payload or utils.trim(payload) == "" then
             return false, "read_files payload is empty."

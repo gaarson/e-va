@@ -223,6 +223,16 @@ Before calling `task_complete`, verify ALL of the following:
 - [ ] `TASKS` array is populated with at least one meaningful task (or intentionally empty if user will provide via CLI)
 - [ ] No stale or contradictory values between config sections
 - [ ] All file paths use forward slashes (POSIX-compatible)
+- [ ] **No blacklisted key** from Section 5.1 appears anywhere in the generated `config.lua` (grep for each: `auto_purge_after_turn`, `tokens_per_base64_byte`, `squash_threshold_messages`, `squash_threshold_tokens`, `dedup_tool_outputs`, `strict_parsing`, `reinforcement_interval`, `context_injection.mode`, `CONTEXT_INJECTION_MODE`)
+- [ ] **Every `prompt_file` resolves to a real, non-empty file** that is NOT the stub string `You are an AI assistant.` (see Section 5.2 — resolution failures are silent)
+- [ ] **Only registered tool names** appear in every `allowed_tools` list
+**Authoritative tool registry** (the ONLY valid values for `allowed_tools`; anything else is a typo that silently grants nothing):
+```
+ask_user, create_file, delegate_plan, explore_tree, optimize_context, outline,
+patch, pin, read_chunk, read_file, read_files, search, shell, task_complete,
+unpin, update_summary
+```
+Plus dynamically registered `mcp_<server>_*` tools (only if the corresponding server is declared in `MCP_SERVERS`) and `shell_session`. Do NOT invent tool names — verify against this list before writing config.
 
 ### 4.4 Exit Protocol
 
@@ -272,33 +282,36 @@ return {
         MEMORY_RATIO = 0.8,             -- Fraction of budget for file contexts (vs chat history)
         CHARS_PER_TOKEN = 3.5,          -- Token estimation divisor
         MCP_MAX_OUTPUT_TOKENS = 16000,  -- Max tokens for MCP tool responses
-        SHELL_TIMEOUT = 60,             -- Shell command timeout in seconds
+        SHELL_TIMEOUT = 60,             -- Shell command timeout in seconds (non-interactive)
+        MS_EPISODE_MAX_SECONDS = 300,   -- Wall-clock cap per multi-stage episode
     },
 
     -- Context Flow Configuration (manages memory, compression, injection)
     CONTEXT_FLOW = {
+        -- Defaults below are authoritative: context/config.lua M.DEFAULT_CONFIG.
         storage = {
             max_history_messages = 200,
-            max_history_tokens = 50000,
-            squash_threshold_messages = 150,
-            squash_threshold_tokens = 180000,
-            dedup_tool_outputs = true,
+            max_history_tokens = 160000,
             include_pinned_in_recency = true,
         },
         context_injection = {
-            mode = "append_to_last_user", -- Use "separate_message" for models with short context
             recency_block_enabled = true,
             search_digest_enabled = true,
-            max_recency_tokens = 20000,
-            max_search_digest_tokens = 20000,
+            max_recency_tokens = 4000,
+            max_search_digest_tokens = 2000,
+            -- Shows the agent its own last reasoning block (appended at prompt END => KV-safe)
+            reasoning_echo = { enabled = true, max_thoughts = 1, max_chars = 1500, max_turn_age = 3 },
         },
         command_flow = {
-            strict_parsing = true,
             max_retries = 3,
+            tool_syntax_guard = true,
+            max_syntax_retries = 3,
+            syntax_reinject_manifest = false,       -- true = full manifest even on 1st attempt
+            syntax_guard_ignore_code_fences = true, -- ignore ```lua/```text examples in prose
             auto_squash_on_mutation = true,
-            continuation_prompt = "check maybe you stuck or what maybe command invalid",
-            reinforcement_interval = 5,
-            dedup_exceptions = { "task_complete*", "delegate_plan*", "shell*", "mcp_browser_*", "search*" },
+            continuation_prompt = "ok",             -- nudged when the agent emits no command
+            -- Commands exempt from dedup. Trailing '*' = prefix wildcard ("shell*" exempts shell:ls, etc.)
+            dedup_exceptions = { "task_complete*", "delegate_plan*", "shell*", "mcp_browser_*", "search*", "read_file*", "read_chunk*" },
         },
         token_estimation = {
             chars_per_token = 3.5,
@@ -308,16 +321,20 @@ return {
         compression = {
             max_tool_output_bytes = 131072,  -- Max bytes for tool output before truncation (read by context/manager.lua)
         },
+        -- THREE profiles exist. M.apply_model_profile() deep-merges the named profile over CONTEXT_FLOW.
         model_profiles = {
             reasoning = {
-                context_injection = { mode = "separate_message" },
-                command_flow = { strict_parsing = true, max_retries = 5 },
-                storage = { squash_threshold_tokens = 120000 }
+                command_flow = { max_retries = 5 },
             },
             coding = {
-                context_injection = { mode = "append_to_last_user", max_recency_tokens = 20000 },
-                command_flow = { auto_squash_on_mutation = true, reinforcement_interval = 3 },
-                storage = { max_history_tokens = 100000 }
+                context_injection = { max_recency_tokens = 6000 },
+                command_flow = { auto_squash_on_mutation = true },
+                storage = { max_history_tokens = 120000 }
+            },
+            chat = {
+                context_injection = { recency_block_enabled = false, search_digest_enabled = false },
+                command_flow = { max_retries = 2 },
+                storage = { max_history_messages = 50, max_history_tokens = 40000 }
             }
         }
     },
@@ -326,7 +343,12 @@ return {
     PIPELINE_SETTINGS = {
         MAX_TURNS = 420,                -- Hard cap on total turns across all stages
         ABORT_ON_FATAL = true,          -- Stop batch processing on first fatal error
-        CONTEXT_INJECTION_MODE = "separate_message" -- "separate_message" or "append_to_last_user"
+        -- Global security policy for ALL confirmation gates (shell tool, manifest HITL,
+        -- session restore). Applies in BOTH interactive terminal and non-TTY runs.
+        -- "auto_approve" = no prompts anywhere | "prompt" = ask when a TTY exists, fail closed otherwise | "auto_deny" = block everywhere
+        -- NOTE: the EVA_SECURITY_MODE env var (or legacy EVA_NON_TTY_MODE) overrides this value at
+        -- runtime; an invalid value falls back to "auto_approve". Keep this default as-is.
+        SHELL_SECURITY = "auto_approve",
     },
 
     -- Handoff Configuration (knowledge transfer between stages)
@@ -356,7 +378,10 @@ return {
         cooldown_turns = 5,      -- Number of turns to wait before retrying the failed tool
         warning_message = true,  -- Whether to inject a warning message to the agent
     },
-
+    -- Non-MCP episode toolsets (an entry tool opts in via manifest.ms.episode_group)
+    EPISODE_GROUPS = {
+        research = { tools = { "search", "read_file", "read_chunk", "outline" } },
+    },
     -- Backup Behavior
     CREATE_BACKUPS = false,         -- If true, creates .bak before every mutation
     PICTURES_DIR = ".e-va-conf/pictures", -- Optional: inject images into context
@@ -364,11 +389,10 @@ return {
     -- Image Configuration
     IMAGE_CONFIG = {
         max_images_per_turn = 10,
-        max_images_base64_bytes = 4 * 1024 * 1024,  -- 4MB limit for compressed images
-        auto_purge_after_turn = false,
-        tokens_per_base64_byte = 0.004,
+        max_images_base64_bytes = 4 * 1024 * 1024,  -- 4MB total base64 budget for all images
         max_image_dimension = 1024,  -- Max pixels on longest side for compression
-        max_image_age_hours = 168    -- Skip images older than 168 hours
+        max_image_age_hours = 168,   -- Skip images older than 168 hours
+        compression_quality = 85,    -- JPEG quality (1-100) used during compression
     },
 
     -- Base Parameters and Sampler Presets
@@ -438,9 +462,41 @@ return {
 - **`max_memo_tokens = 12000`**: Generous enough for complex discovery summaries without consuming excessive context in the next stage.
 - **`SAMPLERS`**: Defined as a local table before `AGENT_DEFAULTS`. Use `utils.deep_merge(BASE_PARAMS, SAMPLERS.X)` to compose agent params.
 - **`use_selective_multi_stage`**: When true, tools listed in `multi_stage_tools` go through Intent → Generate → Review cycle. All other tools execute directly.
-
+- **`model_profiles`**: Exactly three profiles exist — `reasoning`, `coding`, `chat`. Pick `chat` for conversational agents (no recency block, no search digest, short history).
+- **`EPISODE_GROUPS`**: Named toolsets referenced by multi-stage episodes via `manifest.ms.episode_group`. Only add groups whose tools are actually registered.
+- **Never emit a key that is not listed above.** See Section 5.1 for the blacklist of parameters that do not exist in the engine.
+### 5.1 FORBIDDEN / NON-EXISTENT PARAMETERS (BLACKLIST)
+The keys below have been documented in older versions of this prompt but have **NO ENGINE CONSUMER**. Nothing in the Lua codebase ever reads them. Emitting them into a generated `config.lua` produces dead configuration that silently does nothing — it makes the bootstrap non-deterministic and misleads the user into believing a behavior is active.
+**HARD RULE: NEVER emit any key from this table into a generated `config.lua`. Never offer it to the user as a choice during Phase 2.**
+| Forbidden Key | Reason |
+|---------------|--------|
+| `IMAGE_CONFIG.auto_purge_after_turn` | No engine consumer. Images are never purged by turn. |
+| `IMAGE_CONFIG.tokens_per_base64_byte` | No engine consumer. Token cost is derived from the byte budget, not a per-byte rate. |
+| `CONTEXT_FLOW.storage.squash_threshold_messages` | No engine consumer. Squashing is driven by token budgets only. |
+| `CONTEXT_FLOW.storage.squash_threshold_tokens` | No engine consumer. Present in legacy configs as a definition only; never read. |
+| `CONTEXT_FLOW.storage.dedup_tool_outputs` | No engine consumer. Dedup is always on; only `dedup_exceptions` tunes it. |
+| `CONTEXT_FLOW.command_flow.strict_parsing` | Definition-only. No reader anywhere in the engine. |
+| `CONTEXT_FLOW.command_flow.reinforcement_interval` | Definition-only. No reader anywhere in the engine. |
+| `CONTEXT_FLOW.context_injection.mode` | DEAD AXIS. `context/builder.lua` implements exactly ONE strategy (`_stable_append`) and calls it unconditionally. Nothing branches on `.mode`. Do NOT ask the user to choose between `append_to_last_user` and `separate_message` — the choice has no effect. |
+| `PIPELINE_SETTINGS.CONTEXT_INJECTION_MODE` | DEAD AXIS. Same reason as above: no consumer reads this setting. |
+**If you find one of these keys in a pre-existing `.e-va-conf/config.lua` during Phase 1 discovery**, do not propagate it into the regenerated config. Remove it and note the removal in your `[PHASE3_COMPLETE]` summary under "Validation Status".
+### 5.2 PROMPT FILE RESOLUTION (SILENT-FAILURE TRAP)
+Each agent's `prompt_file` is resolved by `context/builder.lua` (`M.load_prompt`). For a **relative** path, the search order is:
+1. `PROJECT_ROOT/.e-va-conf/<path>`
+2. `PROJECT_ROOT/<path>`
+3. `$AGENT_HOME/<path>`
+Absolute paths are tried first and bypass this search entirely.
+**CRITICAL — SILENT FAILURE**: If no candidate resolves, `load_prompt` does **NOT** raise an error and does **NOT** log anything. It silently returns the stub string:
+```
+You are an AI assistant.
+```
+This means Phase 3 can report success while every child agent actually runs on a one-line stub prompt with zero role definition, zero MUC rule, and zero tool discipline. The pipeline will still execute — it will simply behave incorrectly.
+**MANDATORY POST-GENERATION VERIFICATION**: After writing all prompt files in Phase 3, you MUST confirm that every `prompt_file` value in `config.lua`:
+1. Resolves to a real file on disk (verify with `shell:ls -l <path>` or `read_file`).
+2. Is **non-empty** and is NOT the stub string `You are an AI assistant.` (verify with `shell:wc -c <path>` — anything under ~50 bytes is suspicious).
+3. Uses a path that matches one of the three resolution candidates above. Prefer writing prompts to `.e-va-conf/prompts/<agent>.md` and referencing them as `prompts/<agent>.md`.
+If any prompt fails these checks, fix it BEFORE calling `task_complete`. Never report `[PHASE3_COMPLETE]` with an unresolved prompt file.
 ---
-
 ## 6. PROMPT ENGINEERING DIRECTIVES (For Child Agents)
 
 When you draft prompts for the child agents (e.g., `architect.md`, `coder.md`), please ALWAYS include the following rules:

@@ -21,6 +21,17 @@ M.register("openai", {
         if profile.params then
             payload = utils.deep_merge(payload, profile.params)
         end
+        -- [MSV5:param-policy] optional drop-list: lets an operator strip backend-specific keys
+        -- (thinking_token_budget, reasoning_effort, chat_template_kwargs, ...) that a strict
+        -- OpenAI-compatible server would reject with HTTP 400. Absent policy => no-op, so the
+        -- default payload is byte-identical to before. Runs BEFORE override_params so an explicit
+        -- per-call override can still force a key back in.
+        local policy = profile.params and profile.params.param_policy
+        if policy and type(policy.drop_params) == "table" then
+            for _, k in ipairs(policy.drop_params) do
+                payload[k] = nil
+            end
+        end
         if override_params then
             payload = utils.deep_merge(payload, override_params)
         end

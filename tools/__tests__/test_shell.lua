@@ -1,7 +1,11 @@
 require("luacov")
+local printed = {}
 package.preload["ui"] = function()
     return {
-        printer = { line = function() end, raw = function() end },
+        printer = {
+            line = function(s) table.insert(printed, s) end,
+            raw = function(s) table.insert(printed, s) end,
+        },
         security_prompt = { confirm_execution = function() return true end },
         input = { read_line = function() return "" end },
     }
@@ -15,6 +19,9 @@ package.preload["utils"] = function()
     }
 end
 local shell_module = require("tools.shell")
+-- tools/shell.lua holds this same table reference, so overriding its fields lets us
+-- observe session routing without spawning a real PTY.
+local shell_session = require("tools.shell_session")
 local captured = {}
 do
     local mock_registry = {
@@ -153,6 +160,51 @@ describe("Shell Tool", function()
             assert.truthy(result.output:find("line1"))
             assert.truthy(result.output:find("line2"))
             assert.truthy(result.output:find("line3"))
+        end)
+    end)
+    describe("Interactive flag anchoring", function()
+        -- Assembled at runtime so the literal never travels through a shell-passed payload.
+        local FLAG = "interactive" .. "=" .. "true"
+        local started
+        local orig_start
+        before_each(function()
+            started = nil
+            orig_start = shell_session.start
+            shell_session.start = function(cmd)
+                started = cmd
+                return { id = "stub-session", output = "", alive = false, exit_code = 0 }
+            end
+        end)
+        after_each(function()
+            shell_session.start = orig_start
+        end)
+        --- Exact command string handed to the executor, captured from the printer banner.
+        local function executed_command(cmd)
+            printed = {}
+            handler(cmd, {}, "TEST")
+            for _, line in ipairs(printed) do
+                local captured_cmd = line:match("%[SYSTEM: Executing '(.*)'%]")
+                if captured_cmd then return captured_cmd end
+            end
+            return nil
+        end
+        it("does not promote a mid-string mention to an interactive session", function()
+            local result = handler("echo '" .. FLAG .. "'", {}, "TEST")
+            assert.is_nil(started)
+            assert.is_truthy(result.output:find("SHELL STDOUT/STDERR", 1, true))
+            assert.is_falsy(result.output:find("SHELL SESSION", 1, true))
+        end)
+        it("passes a mid-string mention through byte-identical", function()
+            local cmd = "echo '" .. FLAG .. "' tools/shell.lua"
+            assert.are.equal(cmd, executed_command(cmd))
+        end)
+        it("routes a trailing flag to shell_session.start and strips it", function()
+            handler("python app.py " .. FLAG, {}, "TEST")
+            assert.are.equal("python app.py", started)
+        end)
+        it("tolerates trailing whitespace after the flag", function()
+            handler("python app.py " .. FLAG .. "   ", {}, "TEST")
+            assert.are.equal("python app.py", started)
         end)
     end)
 end)

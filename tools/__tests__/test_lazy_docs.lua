@@ -85,15 +85,22 @@ describe("Lazy Documentation & MCP Progressive Reveal", function()
             assert.is_not_nil(res.output:find("Reads a file into memory"))
             assert.is_not_nil(res.output:find("read_file:path"))
         end)
-        it("normal call with args executes normally (first call includes docs)", function()
+        it("normal call with args executes normally (docs deferred to context)", function()
             local ctx = make_ctx("test_agent")
             local res = registry.execute("read_file:src/test.lua", ctx, "test_agent")
-            -- First call: docs prepended + result
-            assert.is_not_nil(res.output:find("%[TOOL_DOCS: read_file%]"))
-            assert.is_not_nil(res.output:find("FILE CONTENT: src/test.lua"))
-            -- Second call: clean result only
+            -- [DOCS-LEDGER] First call returns the CLEAN payload; docs are withheld and queued for
+            -- delivery through the recency block instead of being prepended to the tool output.
+            assert.are.equal("FILE CONTENT: src/test.lua", res.output)
+            assert.is_nil(res.output:find("%[TOOL_DOCS"))
+            assert.is_not_nil(ctx.tool_docs_pending)
+            assert.are.equal(1, #ctx.tool_docs_pending)
+            local queued = ctx.tool_docs_pending[1]
+            assert.are.equal("read_file", queued.tool)
+            assert.is_not_nil(queued.doc:find("<tool_docs name=\"read_file\""))
+            -- Second call: clean result only, and nothing new is queued (already seen this session)
             local res2 = registry.execute("read_file:src/other.lua", ctx, "test_agent")
             assert.are.equal("FILE CONTENT: src/other.lua", res2.output)
+            assert.are.equal(1, #ctx.tool_docs_pending)
         end)
         it("no_arg_ok tool executes on bare call (no docs)", function()
             reset_registry()
@@ -195,12 +202,14 @@ describe("Lazy Documentation & MCP Progressive Reveal", function()
             -- Must NOT execute
             assert.is_nil(res.output:find("NAVIGATED TO"))
         end)
-        it("call with JSON args executes normally (first call includes docs)", function()
+        it("call with JSON args executes normally (docs deferred to context)", function()
             local ctx = make_ctx("test_agent")
             local res = registry.execute('mcp_browser_navigate:{"url":"https://x.com"}', ctx, "test_agent")
-            -- First call: docs prepended + result
-            assert.is_not_nil(res.output:find("%[TOOL_DOCS: mcp_browser_navigate%]"))
-            assert.is_not_nil(res.output:find('NAVIGATED TO: {"url":"https://x.com"}'))
+            -- [DOCS-LEDGER] Clean payload only; the MCP child's docs are queued for deferred delivery.
+            assert.are.equal('NAVIGATED TO: {"url":"https://x.com"}', res.output)
+            assert.is_nil(res.output:find("%[TOOL_DOCS"))
+            assert.are.equal(1, #ctx.tool_docs_pending)
+            assert.are.equal("mcp_browser_navigate", ctx.tool_docs_pending[1].tool)
         end)
     end)
     -- ================================================================
@@ -327,9 +336,10 @@ describe("Lazy Documentation & MCP Progressive Reveal", function()
                 function() return { signal = "done" } end, nil, nil, false)
             local ctx = make_ctx("test_agent")
             local res = registry.execute("no_output_tool:arg", ctx, "test_agent")
-            -- First call: docs prepended to empty output; signal preserved
+            -- [DOCS-LEDGER] Output stays empty (docs are deferred, not prepended); signal preserved.
             assert.are.equal("done", res.signal)
-            assert.is_not_nil(res.output:find("%[TOOL_DOCS: no_output_tool%]"))
+            assert.are.equal("", res.output)
+            assert.is_nil(res.output:find("%[TOOL_DOCS"))
         end)
     end)
     -- ================================================================
@@ -361,6 +371,130 @@ describe("Lazy Documentation & MCP Progressive Reveal", function()
             -- Child is allowed (first call includes docs)
             local res2 = registry.execute('mcp_browser_navigate:{"url":"x"}', ctx, "test_agent")
             assert.is_not_nil(res2.output:find('NAV:{"url":"x"}'))
+        end)
+    end)
+    -- ================================================================
+    -- SECTION 9: REGRESSION TESTS for FIX1..FIX5
+    -- ================================================================
+    describe("Regression: first-call docs scoping, persistence & cache invalidation", function()
+        before_each(function()
+            reset_registry()
+            registry.register("read_file", "Reads a file into memory",
+                "||| COMMAND |||\nread_file:path\n||| END_COMMAND |||",
+                function(args) return { output = "FILE CONTENT: " .. args } end,
+                nil, nil, false)
+        end)
+        -- Helper: ctx carrying TWO agents so per-agent scoping can be observed
+        local function make_multi_ctx()
+            return {
+                config = {
+                    AGENTS = {
+                        ARCHITECT = { allowed_tools = {"*"}, multi_stage_tools = {}, use_selective_multi_stage = false },
+                        CODER     = { allowed_tools = {"*"}, multi_stage_tools = {}, use_selective_multi_stage = true },
+                    }
+                }
+            }
+        end
+        it("FIX1: first-call docs are queued once PER AGENT, not globally", function()
+            local ctx = make_multi_ctx()
+            -- ARCHITECT first call → clean output, doc queued for ARCHITECT
+            local a1 = registry.execute("read_file:a.lua", ctx, "ARCHITECT")
+            assert.are.equal("FILE CONTENT: a.lua", a1.output)
+            -- CODER first call → MUST also be queued (independent per-agent scoping)
+            local c1 = registry.execute("read_file:b.lua", ctx, "CODER")
+            assert.are.equal("FILE CONTENT: b.lua", c1.output)
+            local pending = rawget(ctx, "tool_docs_pending")
+            assert.is_table(pending)
+            assert.are.equal(2, #pending)
+            -- Second call per agent → clean result and NO new queue entry (already seen)
+            local a2 = registry.execute("read_file:c.lua", ctx, "ARCHITECT")
+            assert.are.equal("FILE CONTENT: c.lua", a2.output)
+            local c2 = registry.execute("read_file:d.lua", ctx, "CODER")
+            assert.are.equal("FILE CONTENT: d.lua", c2.output)
+            assert.are.equal(2, #rawget(ctx, "tool_docs_pending"))
+        end)
+        it("FIX1: nested tracking table is keyed agent -> tool", function()
+            local ctx = make_multi_ctx()
+            registry.execute("read_file:a.lua", ctx, "ARCHITECT")
+            local seen = rawget(ctx, "_tools_first_call_seen")
+            assert.is_table(seen)
+            assert.is_table(seen.ARCHITECT)
+            -- [DOCS-LEDGER] Ledger values are now structured entries, not booleans.
+            local entry = seen.ARCHITECT.read_file
+            assert.is_table(entry)
+            assert.are.equal("read_file", entry.tool)
+            assert.are.equal("ARCHITECT", entry.agent)
+            assert.is_true(entry.queued)
+        end)
+        it("FIX1: nil agent_name is handled defensively via _default bucket", function()
+            local ctx = make_multi_ctx()
+            -- NOTE: Lua forbids ASSIGNING a nil key (t[nil] = v), but READING t[nil] is legal.
+            -- A metatable __index supplies the config for the nil agent name, so execute() can
+            -- reach the first-call docs block with agent_name == nil and must bucket it as _default.
+            ctx.config.AGENTS = setmetatable({}, {
+                __index = function() return { allowed_tools = {"*"}, multi_stage_tools = {} } end
+            })
+            local res = registry.execute("read_file:a.lua", ctx, nil)
+            -- [DOCS-LEDGER] Clean output; the doc is queued under the _default bucket instead.
+            assert.are.equal("FILE CONTENT: a.lua", res.output)
+            local seen = rawget(ctx, "_tools_first_call_seen")
+            assert.is_table(seen._default)
+            assert.is_true(seen._default.read_file.queued)
+        end)
+        it("FIX1: reset_first_call_docs clears state so docs are queued again", function()
+            local ctx = make_multi_ctx()
+            registry.execute("read_file:a.lua", ctx, "ARCHITECT")
+            assert.are.equal("FILE CONTENT: b.lua", registry.execute("read_file:b.lua", ctx, "ARCHITECT").output)
+            -- Already seen → nothing new queued on a third call
+            assert.are.equal(1, #rawget(ctx, "tool_docs_pending"))
+            registry.reset_first_call_docs(ctx)
+            -- Reset wipes both the ledger and the queue, so the next call re-queues the doc.
+            assert.are.equal(0, #rawget(ctx, "tool_docs_pending"))
+            local again = registry.execute("read_file:c.lua", ctx, "ARCHITECT")
+            assert.are.equal("FILE CONTENT: c.lua", again.output)
+            assert.are.equal(1, #rawget(ctx, "tool_docs_pending"))
+        end)
+        it("FIX1: reset_first_call_docs is a no-op on non-table input", function()
+            assert.has_no.errors(function() registry.reset_first_call_docs(nil) end)
+            assert.has_no.errors(function() registry.reset_first_call_docs("not a table") end)
+        end)
+        it("FIX3: registering a new tool invalidates the cached manifest", function()
+            local before = registry.generate_tool_manifest({"*"}, {})
+            assert.is_nil(before:find("`zz_dummy_test_tool`"))
+            registry.register("zz_dummy_test_tool", "Dummy test tool", "usage...",
+                function() return { output = "DUMMY" } end, nil, nil, false)
+            local after = registry.generate_tool_manifest({"*"}, {})
+            assert.is_not_nil(after:find("`zz_dummy_test_tool`"))
+        end)
+        it("FIX3: cache key encodes the selective multi-stage flag", function()
+            registry.generate_tool_manifest({"*"}, { use_selective_multi_stage = false })
+            local key_a = registry._manifest_cache_key
+            registry.generate_tool_manifest({"*"}, { use_selective_multi_stage = true })
+            local key_b = registry._manifest_cache_key
+            assert.is_not_equal(key_a, key_b)
+        end)
+        it("FIX5: manifest documents first-call auto-docs and no_arg_ok semantics", function()
+            local manifest = registry.generate_tool_manifest({"*"}, {})
+            assert.is_not_nil(manifest:find("FIRST real invocation"))
+            assert.is_not_nil(manifest:find("never auto%-print docs"))
+        end)
+        after_each(function()
+            -- Do not leak the dummy tool into other test blocks
+            registry.tools["zz_dummy_test_tool"] = nil
+            registry.clear_manifest_cache()
+        end)
+    end)
+    describe("Regression: FIX1 snapshot persistence of first-call docs", function()
+        it("tools_first_call_seen survives a snapshot round-trip", function()
+            local state = require("context.state")
+            local src = { _tools_first_call_seen = { ARCHITECT = { read_file = true } } }
+            local json_str = state.snapshot(src)
+            assert.is_string(json_str)
+            local dst = {}
+            state.load_from_snapshot(dst, json_str)
+            assert.is_table(dst._tools_first_call_seen)
+            assert.is_table(dst._tools_first_call_seen.ARCHITECT)
+            assert.is_true(dst._tools_first_call_seen.ARCHITECT.read_file)
         end)
     end)
 end)

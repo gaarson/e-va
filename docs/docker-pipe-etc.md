@@ -194,8 +194,22 @@ Pipe mode is a **blocking stdin loop** (not a formal state machine). Each input 
 
 **Automatic conversions on `--pipe` activation** (in `agent/init.lua`):
 - All pipeline stages with `mode = "interactive"` are **automatically converted to `mode = "pipe"`** — the agent will never wait for user input between turns.
-- Shell security mode is set to `PIPELINE_SETTINGS.SHELL_SECURITY` (default: `"auto_approve"`) — all shell commands execute without confirmation prompts.
+- The security policy is set from `PIPELINE_SETTINGS.SHELL_SECURITY` (default: `"auto_approve"`). This is a **global policy**: it governs every confirmation gate (shell tool, manifest HITL, session restore) in **both interactive terminal runs and non-TTY runs** (pipe mode, CI, docker) — not only pipe mode. With the default `"auto_approve"`, no confirmation prompt appears anywhere, so all shell commands execute without asking; `"prompt"` asks the user when a TTY exists and fails closed (denies) when there is none; `"auto_deny"` blocks everywhere.
 - Status server is updated to reflect pipe mode state.
+#### Security policy configuration and precedence
+The global security policy (`PIPELINE_SETTINGS.SHELL_SECURITY`) is resolved once at startup by `config.lua` (`M.resolve_security_mode`).
+**Valid values:**
+| Value | Behavior |
+|-------|----------|
+| `auto_approve` | No confirmation prompt anywhere; all shell commands execute without asking. |
+| `prompt` | Asks the user when a TTY exists; **fails closed (denies)** when there is none. |
+| `auto_deny` | Blocks every confirmation gate, everywhere. |
+**Precedence (highest wins):**
+1. `EVA_SECURITY_MODE` environment variable.
+2. `EVA_NON_TTY_MODE` environment variable (legacy name, kept for backwards compatibility).
+3. The `config.lua` default of `auto_approve`.
+Both variables are read through `config.lua`'s `resolve_env` helper, so they can also be supplied via a `.env` file (searched in `$ENV_PATH`, `$AGENT_HOME/.env`, `$PROJECT_ROOT/.env`, or `./.env`). Surrounding whitespace is trimmed. An **invalid value falls back to `auto_approve`** rather than failing the run — check the `[SECURITY] Security policy: ...` startup log line to confirm which mode actually took effect.
+The policy is applied once in `agent/init.lua` step 5.5, **before** pipe-mode handling and before session restoration, so it governs **both interactive TTY runs and non-TTY runs** (pipe / CI / docker). Because `"prompt"` fails closed when no TTY exists, a pipe or CI run can never block reading stdin.
 ### 3.3 I/O Markers
 | Marker | Direction | Purpose |
 |--------|-----------|---------|
@@ -456,12 +470,11 @@ prefix heuristics remain as fallback for legacy snapshots. Kinds survive state s
 ---
 ## 6. CUSTOM AGENTS
 ### 6.1 Overview
-The base `config.lua` ships with three default agents: **ANALYZER**, **ARCHITECT**, **CODER**. These serve as templates and can be overridden or extended in your project's `.e-va-conf/config.lua`. The merge is **deep** (recursive) — you can override individual fields of specific agents without replacing the entire `AGENTS` table. For example, defining only `CODER.params.temperature` in your local config will merge into the base CODER definition while preserving all other fields.
+The base `config.lua` ships with two default agents: **ARCHITECT**, **CODER**. These serve as templates and can be overridden or extended in your project's `.e-va-conf/config.lua`. The merge is **deep** (recursive) — you can override individual fields of specific agents without replacing the entire `AGENTS` table. For example, defining only `CODER.params.temperature` in your local config will merge into the base CODER definition while preserving all other fields.
 **Default agents in base config:**
 | Agent | Role | is_reasoning | Key Tools |
 |-------|------|:---:|-----------|
-| ANALYZER | Code analysis & planning | true | read_file, search, explore_tree, shell, delegate_plan, task_complete, outline, pin, unpin, optimize_context |
-| ARCHITECT | Architecture & delegation | true | same as ANALYZER |
+| ARCHITECT | Architecture & delegation | true | read_file, read_chunk, search, explore_tree, shell, delegate_plan, task_complete, outline, pin, unpin, optimize_context |
 | CODER | Implementation | false | search, explore_tree, outline, pin, unpin, optimize_context, delegate_plan, patch, create_file, read_file, shell, read_chunk, task_complete |
 
 > **Note:** In the base config, CODER has `use_selective_multi_stage = false` and `multi_stage_tools = {}` — meaning NO tools are multi-stage by default. To enable multi-stage for `patch`/`create_file`, override in your `.e-va-conf/config.lua`.

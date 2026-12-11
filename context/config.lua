@@ -2,6 +2,21 @@
 -- Configuration constants, defaults, and model profile merging.
 local M = {}
 local utils = require("utils")
+-- ========================================================================
+-- [CFG-PRECEDENCE] THIS TABLE IS THE deep_merge BASE — MOST KEYS HERE ARE DEAD
+--
+-- context/context_flow.lua builds the effective config as:
+--     self.flow_config = utils.deep_merge(M.DEFAULT_CONFIG, flow_config or {})
+-- M.DEFAULT_CONFIG (below) is the BASE and flow_config is cfg.CONTEXT_FLOW from
+-- config.lua. Therefore config.lua WINS on every overlapping key: for any key
+-- also present in cfg.CONTEXT_FLOW, editing the value HERE has NO effect at
+-- runtime. Keys unique to this table (e.g. context_injection.tool_docs,
+-- IMPORTANCE_SCORES, the chat/reasoning profiles) are still live.
+--
+-- See config.lua for the authoritative, annotated list of the currently
+-- divergent keys (storage.*, context_injection.mode/max_recency_tokens/
+-- max_search_digest_tokens, model_profiles.coding.*).
+-- ========================================================================
 M.DEFAULT_CONFIG = {
     storage = {
         max_history_messages = 200,
@@ -16,6 +31,15 @@ M.DEFAULT_CONFIG = {
         max_search_digest_tokens = 2000,
         -- [MSV5:reasoning-echo] show the agent its own last reasoning (appended at prompt END => KV-safe)
         reasoning_echo = { enabled = true, max_thoughts = 1, max_chars = 1500, max_turn_age = 3 },
+        -- [DOCS-LEDGER] Deferred tool documentation delivery. Docs are enqueued on a tool's first
+        -- real invocation and injected as the FIRST part of the recency block, so they survive the
+        -- truncation-from-end budget pass instead of being sliced out of a tool payload.
+        tool_docs = {
+            enabled = true,           -- false => never inject deferred docs (bare calls still work)
+            max_docs_per_turn = 4,    -- cap docs injected per context build (rest wait for next turn)
+            max_doc_chars = 6000,     -- per-doc size ceiling before utf8_safe_truncate kicks in
+            max_pending = 8,          -- queue ceiling; oldest entries are dropped past this
+        },
     },
     command_flow = {
       max_retries = 3,

@@ -2,6 +2,7 @@ local utils = require("utils")
 
 local OUTLINE_MANIFEST = {
     is_mutation = false,
+    args_format = 'raw: <relative_path>',
     validate_payload = function(payload)
         return true, nil
     end,

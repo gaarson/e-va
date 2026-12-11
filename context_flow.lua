@@ -69,6 +69,11 @@ function M.new(flow_config, full_config)
     self.ms_executed = {}
     self.circuit_breaker_state = {} -- [MSV3:cb-snapshot]
     self.syntax_retries = {}        -- [SYNTAX-GUARD] per-agent non-native syntax streak
+    -- [DOCS-LEDGER] Deferred tool documentation queue. tool_registry.maybe_queue_docs() appends here
+    -- on a tool's first real invocation; builder.collect_tool_docs() drains it into the recency block.
+    -- Must exist at construction: state.load_from_snapshot()/reset() and the builder both assume an
+    -- array, and rawget() in the builder would otherwise see nil on a freshly built context.
+    self.tool_docs_pending = {}
     return self
 end
 
@@ -152,11 +157,13 @@ end
 function M:build_context(agent_name, agent_cfg, available_tokens)
     return builder.build_context(self, agent_name, agent_cfg, available_tokens)
 end
-function M:get_recency_block()
-    return builder.get_recency_block(self)
+function M:get_recency_block(doc_block)
+    return builder.get_recency_block(self, nil, doc_block)
 end
-function M:get_search_digest(max_tokens)
-    return builder.get_search_digest(self, max_tokens)
+-- [DOCS-LEDGER] Re-queue documentation whose delivery was destroyed by history compaction.
+-- Called after eviction passes so a tool's docs are re-injected instead of silently lost.
+function M:recheck_doc_eviction()
+    return builder.recheck_doc_eviction(self)
 end
 function M:get_system_prompt(agent_cfg)
     return builder.get_system_prompt(self, agent_cfg)
@@ -176,18 +183,6 @@ end
 function M:get_file_context(file_info)
     return builder.get_file_context(self, file_info)
 end
-function M:get_memory_block(max_tokens)
-    return builder.get_memory_block(self, max_tokens)
-end
-function M:get_report(agent_name)
-    return builder.get_report(self, agent_name)
-end
-function M:build_system_state_xml()
-    return builder.build_system_state_xml(self)
-end
-function M:get_recency_tool_outputs()
-    return builder.get_recency_tool_outputs(self)
-end
 function M:get_image_content_parts()
     return builder.get_image_content_parts(self)
 end
@@ -197,10 +192,6 @@ end
 function M:get_insights_summary()
     return builder.get_insights_summary(self)
 end
-function M:get_recent_thoughts_text()
-    return builder.get_recent_thoughts_text(self)
-end
-
 -- ============================================================================
 -- COMMAND FLOW (delegates to context.command_flow)
 -- ============================================================================

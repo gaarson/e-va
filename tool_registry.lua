@@ -42,6 +42,10 @@ function M.register(name, description, usage, handler, multi_stage_doc, manifest
         for k, v in pairs(extra) do tool[k] = v end
     end
     M.tools[name] = tool
+    -- [FIX3] Any registration (including dynamic MCP children/parents at runtime) invalidates
+    -- the cached manifest, so a stale manifest can never be served after tools change.
+    -- Runtime lookup form: clear_manifest_cache is defined further down in this module.
+    if type(M.clear_manifest_cache) == "function" then M.clear_manifest_cache() end
 end
 --- Get the manifest table for a registered tool.
 function M.get_manifest(tool_name)
@@ -114,7 +118,9 @@ function M.execute(action_string, ctx, agent_name)
             table.insert(lines, string.format("- %s: %s", cmd.name, cmd.desc))
         end
         table.insert(lines, "[END_MCP_COMMANDS]")
-        return { output = table.concat(lines, "\n"), signal = nil }
+        -- [DOCS-LEDGER] doc_only: this response IS documentation, not tool output. Downstream
+        -- context layers must exempt it from the tool_output_cap truncation.
+        return { output = table.concat(lines, "\n"), signal = nil, doc_only = true }
     end
     -- MCP PARENT: non-empty args → check if it's a sub-command name (bare, no JSON)
     if tool.is_mcp and cmd_args ~= "" then
@@ -124,8 +130,8 @@ function M.execute(action_string, ctx, agent_name)
                 local child_name = cmd_name .. "_" .. cmd.name
                 local child_tool = M.tools[child_name]
                 if child_tool then
-                    local doc = M.get_detailed_tool_info(child_name, agent_cfg)
-                    return { output = "[TOOL_DOCS: " .. child_name .. "]\n" .. doc .. "\n[END_TOOL_DOCS]", signal = nil }
+                    local doc = M.render_doc(child_name, agent_cfg) or ("[TOOL_DOCS: " .. child_name .. "]")
+                    return { output = doc, signal = nil, doc_only = true }
                 end
             end
         end
@@ -133,8 +139,8 @@ function M.execute(action_string, ctx, agent_name)
     end
     -- Lazy doc: empty args on a tool that requires args → return documentation
     if cmd_args == "" and not tool.no_arg_ok then
-        local doc = M.get_detailed_tool_info(cmd_name, agent_cfg)
-        return { output = "[TOOL_DOCS: " .. cmd_name .. "]\n" .. doc .. "\n[END_TOOL_DOCS]", signal = nil }
+        local doc = M.render_doc(cmd_name, agent_cfg) or ("[TOOL_DOCS: " .. cmd_name .. "]")
+        return { output = doc, signal = nil, doc_only = true }
     end
     -- FIX: pass cmd_args as the first argument, as tool handlers expect (args, ctx, agent_name)
     local status, res = pcall(tool.exec, cmd_args, ctx, agent_name)
@@ -148,27 +154,124 @@ function M.execute(action_string, ctx, agent_name)
     elseif not res.output then
         res.output = ""
     end
-    -- First-call docs: prepend tool documentation on the FIRST execution with args
+    -- [DOCS-LEDGER] First-call docs are NO LONGER prepended to the tool output. Prepending
+    -- corrupted payloads (patch diffs, JSON args echoed back) and the text was destroyed by
+    -- history compaction / tool_output_cap truncation anyway. Instead the doc is enqueued into
+    -- ctx.tool_docs_pending and delivered later as a dedicated <tool_docs> block inside the
+    -- recency section, which is assembled first and therefore survives truncation-from-end.
+    -- Still scoped PER AGENT: ctx is shared across agents (ARCHITECT/CODER) and each agent may
+    -- have a different allowed_tools set / [MS] tagging, so docs print once per agent.
+    -- Keyed as _tools_first_call_seen[agent_name][tool_name].
     if cmd_args ~= "" and not tool.no_arg_ok then
-        local seen = ctx._tools_first_call_seen
-        if not seen then
-            seen = {}
-            ctx._tools_first_call_seen = seen
-        end
-        if not seen[cmd_name] then
-            seen[cmd_name] = true
-            local doc = M.get_detailed_tool_info(cmd_name, agent_cfg)
-            if doc then
-                res.output = "[TOOL_DOCS: " .. cmd_name .. "]\n" .. doc .. "\n[END_TOOL_DOCS]\n\n" .. res.output
-            end
-        end
+        M.maybe_queue_docs(ctx, agent_name, cmd_name, agent_cfg)
     end
     return res
+end
+--- [FIX1] Reset the per-agent first-call documentation tracking table.
+-- Called from context/state.lua M.reset() so a fresh session re-prints docs once.
+function M.reset_first_call_docs(ctx)
+    if type(ctx) ~= "table" then return end
+    rawset(ctx, "_tools_first_call_seen", {})
+    rawset(ctx, "tool_docs_pending", {})
+end
+-- ============================================================================
+-- [DOCS-LEDGER] Structured documentation ledger + deferred delivery queue
+-- ============================================================================
+--- Normalize a legacy boolean ledger value into a structured entry.
+-- Old format: _tools_first_call_seen[agent][tool] = true (docs were prepended inline).
+-- New format: { tool, agent, queued, delivered, turn, ts, source }.
+local function _ledger_entry(seen_map, tool_name)
+    local v = seen_map[tool_name]
+    if v == nil then return nil end
+    if type(v) ~= "table" then
+        v = { tool = tool_name, agent = "_default", queued = true, delivered = (v == true), legacy = true }
+        seen_map[tool_name] = v
+    end
+    return v
+end
+--- Enqueue a tool's documentation for deferred delivery into the next context build.
+-- Idempotent per (agent, tool): returns false when already queued or already delivered.
+-- @return boolean true if a new entry was appended to ctx.tool_docs_pending
+function M.maybe_queue_docs(ctx, agent_name, tool_name, agent_cfg)
+    if type(ctx) ~= "table" or not tool_name then return false end
+    if not M.tools[tool_name] then return false end
+    local per_agent = rawget(ctx, "_tools_first_call_seen")
+    if type(per_agent) ~= "table" then
+        per_agent = {}
+        rawset(ctx, "_tools_first_call_seen", per_agent)
+    end
+    local agent_key = agent_name or "_default"
+    local seen = per_agent[agent_key]
+    if type(seen) ~= "table" then
+        seen = {}
+        per_agent[agent_key] = seen
+    end
+    local entry = _ledger_entry(seen, tool_name)
+    -- Already delivered (or legacy inline-delivered): never re-queue.
+    if entry and entry.delivered then return false end
+    local pending = rawget(ctx, "tool_docs_pending")
+    if type(pending) ~= "table" then
+        pending = {}
+        rawset(ctx, "tool_docs_pending", pending)
+    end
+    for _, rec in ipairs(pending) do
+        if rec.tool == tool_name and (not rec.agent or rec.agent == agent_key) then return false end
+    end
+    local doc = M.render_doc(tool_name, agent_cfg)
+    if not doc then return false end
+    local turn = rawget(ctx, "current_turn")
+    table.insert(pending, {
+        tool = tool_name,
+        agent = agent_key,
+        turn = turn,
+        ts = os.time(),
+        source = (entry and entry.source) or "first_call",
+        doc = doc,
+    })
+    seen[tool_name] = {
+        tool = tool_name, agent = agent_key, queued = true, delivered = false,
+        turn = turn, ts = os.time(), source = (entry and entry.source) or "first_call",
+    }
+    return true
+end
+--- Mark queued docs as delivered so they are never re-queued.
+-- Called by the context builder once a <tool_docs> block has been injected into a prompt.
+function M.confirm_docs_delivered(ctx, agent_name, tool_names)
+    if type(ctx) ~= "table" or not tool_names then return end
+    local per_agent = rawget(ctx, "_tools_first_call_seen")
+    if type(per_agent) ~= "table" then return end
+    local seen = per_agent[agent_name or "_default"]
+    if type(seen) ~= "table" then return end
+    for _, name in ipairs(tool_names) do
+        local entry = _ledger_entry(seen, name)
+        if entry then
+            entry.delivered = true
+            entry.queued = false
+            entry.delivered_turn = rawget(ctx, "current_turn")
+        end
+    end
 end
 -- Manifest cache: persists across turns to avoid regenerating
 M._manifest_cache = {}
 M._manifest_cache_key = nil
--- Get detailed tool info for a specific tool (lazy loading)
+--- [DOCS-LEDGER] Unified documentation renderer.
+-- Single source of truth for every place that needs a tool's full docs: lazy bare-call reveal,
+-- first-call deferred delivery, MCP child reveal and the multi-stage worker prompt.
+-- Returns a self-contained <tool_docs> block, or nil when the tool is unknown.
+function M.render_doc(tool_name, agent_cfg)
+    local body = M.get_detailed_tool_info(tool_name, agent_cfg)
+    if not body then return nil end
+    -- [DOCS-LEDGER] Two contracts must hold simultaneously:
+    --  1. Human/legacy: the bare-call and MCP-reveal paths have always answered with a
+    --     [TOOL_DOCS: name] ... [END_TOOL_DOCS] envelope, and tests + prompts key off it.
+    --  2. Machine: builder.confirm_tool_docs() and recheck_doc_eviction() locate delivery by the
+    --     '<tool_docs name="X"' tag, so that tag must be present verbatim inside the block.
+    -- Emitting the legacy envelope AROUND the tagged block satisfies both without duplication of body.
+    return string.format("[TOOL_DOCS: %s]\n<tool_docs name=\"%s\">\n%s\n</tool_docs>\n[END_TOOL_DOCS]",
+        tool_name, tool_name, body)
+end
+-- Get detailed tool info for a specific tool (lazy loading).
+-- Thin wrapper kept for backward compatibility; render_doc() is the public entry point.
 function M.get_detailed_tool_info(tool_name, agent_cfg)
     agent_cfg = agent_cfg or {}
     local tool = M.tools[tool_name]
@@ -193,8 +296,13 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
     if not allowed_tools or #allowed_tools == 0 then
         return "\n[SYSTEM WARNING]: You have NO tools assigned. You can only analyze context and chat."
     end
-    -- Cache key: based on allowed_tools + MS tools list [MSV4:ms-wildcard]
+    -- [FIX3] Cache key now also encodes the live tool count and the selective-MS flag, so a
+    -- manifest built before MCP registration (or for a different MS policy) cannot be reused.
+    local n = 0
+    for _ in pairs(M.tools) do n = n + 1 end
+    M._tool_count = n
     local cache_key = table.concat(allowed_tools, ",") .. "|compact|" .. table.concat(agent_cfg.multi_stage_tools or {}, ",")
+        .. "|n=" .. tostring(n) .. "|sel=" .. tostring(agent_cfg.use_selective_multi_stage)
     if M._manifest_cache_key == cache_key and M._manifest_cache[cache_key] then
         return M._manifest_cache[cache_key]
     end
@@ -230,19 +338,22 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
         "> Commands execute from the **END** of your response. Place final command last.",
         "",
         "### COMMAND SYNTAX (MANDATORY)",
-        "ALL tool invocations MUST use EXACTLY this format:",
+        "ALL tool invocations MUST use EXACTLY this format:\n",
         "||| COMMAND |||",
         "tool_name:arguments",
         "||| END_COMMAND |||",
-        "- Markers on their OWN lines. Pipes (|): use at least 3, any count works.",
+        "\n- Markers on their OWN lines. Use at least 3 pipes (|) per marker; more also works.",
+        "- Arguments are passed VERBATIM after the first colon. Check each tool's args: annotation: raw means a plain string (NEVER wrap it in JSON), json means a JSON object.",
         "- NO function-calling JSON. NO plain-text without markers.",
         "",
         "### LAZY DOCUMENTATION",
-        "To get full usage docs for ANY tool, issue it with **NO arguments**:",
+        "To get full usage docs for ANY tool, issue it with **NO arguments**:\n",
         "||| COMMAND |||",
         "tool_name",
         "||| END_COMMAND |||",
-        "The system will respond with `[TOOL_DOCS: tool_name]` containing complete syntax and examples. Then re-issue the command correctly.",
+        "\nThe system will respond with `[TOOL_DOCS: tool_name]` containing complete syntax and examples. Then re-issue the command correctly.",
+        "- On its FIRST real invocation (with arguments) its full documentation is automatically queued and delivered to you in a later <tool_docs_pending> block, so you do not need to request it separately.",
+        "- Tools marked as accepting no arguments never auto-print docs; call them bare only if you want to re-read their usage.",
         "",
         "### ALLOWED TOOLS"
     }
@@ -254,7 +365,19 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
             local is_ms = M.is_ms_tool(agent_cfg, item.name) -- [MSV4:ms-wildcard]
             local ms_tag = is_ms and " [MS]" or ""
             local mcp_tag = item.tool.is_mcp and " [MCP]" or ""
-            table.insert(doc, string.format("- `%s`%s%s: %s", item.name, ms_tag, mcp_tag, item.tool.desc or ""))
+            -- [ARG-FMT] Suffix is CONCATENATED after the formatted name+tags line so the
+            -- "`name` [MS]" adjacency asserted by tests stays intact.
+            local arg_suffix
+            if item.tool.is_mcp then
+                arg_suffix = " — args: bare to list sub-commands, then mcp_<server>_<tool>:<json>"
+            else
+                -- [ARG-FMT] Format is declared by the tool itself in its manifest. No fallback:
+                -- an undeclared format means no signature line, never a guessed 'raw'.
+                local mf = item.tool.manifest
+                local fmt = (mf and type(mf.args_format) == 'string') and mf.args_format or nil
+                if fmt and fmt ~= 'none' then arg_suffix = " — args: " .. fmt end
+            end
+            table.insert(doc, string.format("- `%s`%s%s: %s", item.name, ms_tag, mcp_tag, item.tool.desc or "") .. (arg_suffix or ""))
         end
     end
     table.insert(doc, "")
@@ -283,14 +406,16 @@ function M.get_command_syntax_reminder(agent_cfg, tool_name, full)
 agent_cfg = agent_cfg or {}
 local out = {
 "### REQUIRED COMMAND SYNTAX",
+
 "||| COMMAND |||",
 "tool_name:arguments",
 "||| END_COMMAND |||",
+
 "",
 "RULES:",
 "- Markers on their OWN lines. NOTHING after ||| END_COMMAND |||.",
 "- Exactly ONE command per reply.",
-"- NO <tool_call>, NO <function=...>, NO JSON function-calling, NO code fences around the block.",
+"- NO XML/function-calling tool tags (no <...> invoke-style tags), NO JSON function-calling payloads, NO code fences around the block.",
 "- Arguments start right after the first ':' and are passed verbatim to the tool.",
 }
 local tool = tool_name and M.tools[tool_name]

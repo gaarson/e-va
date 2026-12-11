@@ -1,5 +1,6 @@
 local TASK_COMPLETE_MANIFEST = {
     is_mutation = false,
+    args_format = 'none',
     validate_payload = function(payload)
         return true, nil
     end,

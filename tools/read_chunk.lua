@@ -1,6 +1,7 @@
 local utils = require("utils")
 local READ_CHUNK_MANIFEST = {
     is_mutation = false,
+    args_format = 'raw: <path>:<start>-<end>',
     validate_payload = function(payload)
         return true, nil
     end,

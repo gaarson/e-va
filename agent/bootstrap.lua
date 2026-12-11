@@ -13,7 +13,29 @@ local M = {}
 function M.run_bootstrap(config, ctx, logger, execute_pipeline_fn, run_agent_turn_fn, state_file)
     print("\n\27[35m[SYSTEM] Initializing Bootstrapper Meta-Agent (3-Phase Pipeline)...\27[0m")
     os.execute("mkdir -p " .. config.PROJECT_ROOT .. "/.e-va-conf/prompts")
-
+    -- [BOOTSTRAP GUARD] Non-fatal: the bootstrapper prompt MUST resolve, otherwise
+    -- context/builder.lua load_prompt() silently returns the stub "You are an AI assistant."
+    -- and the entire 3-phase bootstrap runs with zero role definition.
+    -- See prompts/bootstrapper.md Section 5.2 for the resolution search order.
+    do
+        local candidates = {
+            config.PROJECT_ROOT .. "/.e-va-conf/prompts/bootstrapper.md",
+            config.PROJECT_ROOT .. "/prompts/bootstrapper.md",
+        }
+        local found = false
+        for _, p in ipairs(candidates) do
+            local f = io.open(p, "r")
+            if f then
+                f:close()
+                found = true
+                break
+            end
+        end
+        if not found then
+            logger.warn("[BOOTSTRAP] prompts/bootstrapper.md NOT FOUND in .e-va-conf/prompts/ or PROJECT_ROOT. The bootstrapper will run on a stub prompt and generate a generic config.")
+            print("\n\27[33m[WARN] Bootstrapper prompt missing: create .e-va-conf/prompts/bootstrapper.md\27[0m")
+        end
+    end
     config.AGENTS = config.AGENTS or {}
 
     local arch_agent = config.AGENTS.ARCHITECT or {}
@@ -61,7 +83,8 @@ function M.run_bootstrap(config, ctx, logger, execute_pipeline_fn, run_agent_tur
             "pin",
             "unpin",
             "optimize_context",
-            "task_complete"   -- FIX: was missing (P5)
+            "task_complete",  -- FIX: was missing (P5)
+            "ask_user"
         }
     }
     -- Override HANDOFF for bootstrap-specific needs

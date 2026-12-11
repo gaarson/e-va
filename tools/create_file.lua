@@ -1,6 +1,7 @@
 local utils = require("utils")
 local CREATE_FILE_MANIFEST = {
     is_mutation = true,
+    args_format = 'raw: <path> on the first line, then the full file content verbatim',
     validate_payload = function(payload)
         if not payload or utils.trim(payload) == "" then
             return false, "create_file payload is empty."

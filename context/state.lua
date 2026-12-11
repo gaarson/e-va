@@ -24,7 +24,8 @@ function M.validate_snapshot(state)
         "last_actions", "turn_requested_files", "calibration_data",
         "coder_feedback", "task_outcomes", "executed_commands", "ms_executed",
         "file_access_rank", "search_history", "pinned_files",
-        "promoted_files", "circuit_breaker_state", "syntax_retries"
+        "promoted_files", "circuit_breaker_state", "syntax_retries",
+        "tool_docs_pending" -- [DOCS-LEDGER] deferred tool documentation queue
         }
     for _, field in ipairs(required_tables) do
         if state[field] ~= nil and type(state[field]) ~= "table" then
@@ -75,7 +76,12 @@ function M.snapshot(ctx)
             last_sent_image_hashes = ctx.last_sent_image_hashes,
             consecutive_recoveries = ctx.consecutive_recoveries,
             syntax_retries = ctx.syntax_retries,
-            recent_tool_outputs = ctx.recent_tool_outputs
+            recent_tool_outputs = ctx.recent_tool_outputs,
+            tools_first_call_seen = ctx._tools_first_call_seen, -- [FIX1] per-agent first-call docs tracking
+            -- [DOCS-LEDGER] Persist the deferred doc queue. Without this a snapshot/restore cycle
+            -- silently drops documentation that was enqueued but not yet delivered, and the model
+            -- never receives it (the ledger already marks the tool as seen).
+            tool_docs_pending = ctx.tool_docs_pending
         })
     end)
     if not ok then
@@ -144,6 +150,12 @@ function M.load_from_snapshot(ctx, json_str)
     ctx.consecutive_recoveries = state.consecutive_recoveries or 0
     ctx.syntax_retries = state.syntax_retries or {}
     ctx.recent_tool_outputs = state.recent_tool_outputs or {}
+    -- [FIX1] Restore per-agent first-call docs tracking so a restored session does NOT
+    -- re-print full tool documentation for every tool (token waste + KV-cache breakage).
+    ctx._tools_first_call_seen = state.tools_first_call_seen or {}
+    -- [DOCS-LEDGER] Restore the deferred doc queue. Legacy snapshots have no such field: default to
+    -- an empty table so builder.collect_tool_docs() sees a valid array and never indexes nil.
+    ctx.tool_docs_pending = (type(state.tool_docs_pending) == "table") and state.tool_docs_pending or {}
     return true
 end
 -- ============================================================================
@@ -187,6 +199,8 @@ function M.reset(ctx)
     ctx.ms_executed = {}
     ctx.circuit_breaker_state = {} -- [MSV3:cb-snapshot]
     ctx.syntax_retries = {}
+    ctx._tools_first_call_seen = {} -- [FIX1] fresh session: docs may print once per agent again
+    ctx.tool_docs_pending = {}      -- [DOCS-LEDGER] drop any undelivered doc queue on reset
 end
 -- ============================================================================
 -- UPDATE SUMMARY

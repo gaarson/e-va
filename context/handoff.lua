@@ -11,9 +11,12 @@ local json = require("JSON")
 -- ============================================================================
 function M.generate_handoff_memo(ctx, agent_name, agent_cfg)
     local cfg = ctx.config.HANDOFF or {}
-    local sections = cfg.memo_sections or { "execution_plan", "decisions", "files_modified", "remaining_tasks" }
-    local max_tokens = cfg.max_memo_tokens or 4000
-    local div = ctx.flow_config.token_estimation.chars_per_token
+    -- Fallbacks mirror the defaults declared in config.lua so behaviour is identical
+    -- whether or not the caller supplied a HANDOFF table.
+    local sections = cfg.memo_sections or { "execution_plan", "decisions", "files_modified", "remaining_tasks", "pinned_files" }
+    local max_tokens = cfg.max_memo_tokens or 12000
+    local fe = ctx.flow_config and ctx.flow_config.token_estimation
+    local div = (fe and fe.chars_per_token) or 4
     local parts = {}
     local tokens = 0
     table.insert(parts, string.format("<handoff_memo agent=\"%s\">", agent_name))
@@ -23,6 +26,7 @@ function M.generate_handoff_memo(ctx, agent_name, agent_cfg)
         tokens = tokens + math.ceil(#ctx.handoff_memo / div)
     end
     for _, sec in ipairs(sections) do
+        local parts_before = #parts
         if sec == "execution_plan" then
             local plan_text = builder.get_plan_text(ctx)
             if plan_text ~= "" then
@@ -72,9 +76,11 @@ function M.generate_handoff_memo(ctx, agent_name, agent_cfg)
         elseif sec == "agent_summary" then
             table.insert(parts, "<agent_summary>[PROMPT: Please summarize your work in this stage]</agent_summary>")
         end
-        -- Count tokens of the actual content just added
-        if #parts > 0 then
-            tokens = tokens + math.ceil(#parts[#parts] / div)
+        -- Count tokens of the content THIS iteration actually added.
+        -- Previously parts[#parts] was counted unconditionally, which double-counted
+        -- the previous section whenever the current one produced no output.
+        for i = parts_before + 1, #parts do
+            tokens = tokens + math.ceil(#parts[i] / div)
         end
         if tokens >= max_tokens then break end
     end
@@ -149,11 +155,15 @@ end
 -- ============================================================================
 function M.clear_history_for_stage(ctx, strategy)
     if strategy == "none" or strategy == nil then return end
+    local handoff_cfg = ctx.config.HANDOFF or {}
+    -- pass_recent_tool_outputs = false (the default) means transient tool output is
+    -- discarded together with the history it belonged to.
+    local keep_tool_outputs = handoff_cfg.pass_recent_tool_outputs and true or false
     if strategy == "full" then
         ctx.history = {}
         ctx.thoughts = {}
         ctx.last_actions = {}
-        ctx.recent_tool_outputs = {}
+        if not keep_tool_outputs then ctx.recent_tool_outputs = {} end
         ctx.turn_requested_files = {}
     elseif strategy == "per_stage" then
         local keep_count = 10
@@ -167,7 +177,7 @@ function M.clear_history_for_stage(ctx, strategy)
             end
         end
         ctx.thoughts = {}
-        ctx.recent_tool_outputs = {}
+        if not keep_tool_outputs then ctx.recent_tool_outputs = {} end
         ctx.turn_requested_files = {}
     elseif strategy == "smart" then
         local keep_count = 10
@@ -180,12 +190,14 @@ function M.clear_history_for_stage(ctx, strategy)
                 for i = 1, #msgs - keep_count do
                     table.insert(removed_msgs, msgs[i])
                 end
-                -- Find and preserve the task anchor (first user message containing 'TASK:')
+                -- Find and preserve the task anchor (first user message starting with 'TASK:')
                 local task_anchor = nil
-                for _, msg in ipairs(removed_msgs) do
-                    if msg.role == "user" and msg.content and msg.content:match("^TASK:") then
-                        task_anchor = msg
-                        break
+                if handoff_cfg.preserve_task_anchor ~= false then
+                    for _, msg in ipairs(removed_msgs) do
+                        if msg.role == "user" and msg.content and msg.content:match("^TASK:") then
+                            task_anchor = msg
+                            break
+                        end
                     end
                 end
                 -- Filter out task anchor from removed messages before summarizing
@@ -226,7 +238,7 @@ function M.clear_history_for_stage(ctx, strategy)
             end
         end
         ctx.thoughts = {}
-        ctx.recent_tool_outputs = {}
+        if not keep_tool_outputs then ctx.recent_tool_outputs = {} end
         ctx.turn_requested_files = {}
     end
 end
@@ -257,7 +269,8 @@ end
 -- ============================================================================
 function M.get_handoff_files(ctx)
     local files_to_pass = {}
-    local max_files = ctx.config.HANDOFF.max_knowledge_base_files or 50
+    local handoff_cfg = ctx.config.HANDOFF or {}
+    local max_files = handoff_cfg.max_knowledge_base_files or 100
     -- 1. Files from plan (priority)
     if ctx.execution_plan then
         for _, task in ipairs(ctx.execution_plan) do
@@ -375,8 +388,11 @@ function M.inject_handoff_files(ctx, agent_name)
                 "<file_context path=\"%s\" status=\"%s\">\n%s\n</file_context>",
                 path, status, content
             ))
-            -- Pin only full-content files (lazy files don't need pinning)
-            manager.pin_file(ctx, path)
+            -- Pin only full-content files (lazy files don't need pinning).
+            -- Plan targets additionally honour the explicit pin_plan_targets knob.
+            if not plan_target_files[path] or handoff_cfg.pin_plan_targets ~= false then
+                manager.pin_file(ctx, path)
+            end
         end
         -- Evict from KB if configured (file is already in agent's history)
         if evict then

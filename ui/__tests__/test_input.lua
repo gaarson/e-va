@@ -1242,3 +1242,191 @@ describe('ui/input.lua — Ctrl+D dedup regression', function()
         assert.equals('line1\nline2\nline3', result)
     end)
 end)
+-- ============================================================================
+-- READLINE-STYLE KEYBINDINGS (Ctrl+A/E/W/K/U/L)
+-- ============================================================================
+describe('ui/input.lua — Readline-style keybindings', function()
+    local utf8 = input._utf8
+    local function new_state()
+        return {
+            lines = {}, lines_below = {}, cur_line = "", cur_pos = 1,
+            esc_state = 0, esc_buf = "",
+            hist_idx = 0, hist_branch = nil,
+        }
+    end
+    before_each(function() input._history_module.clear() end)
+
+    it('Ctrl+A (1) moves cursor to start', function()
+        local s = new_state()
+        s.cur_line = 'hello'; s.cur_pos = 4
+        local action = input._process_byte(s, 1, utf8, 80)
+        assert.equals(1, s.cur_pos)
+        assert.equals('redraw', action)
+    end)
+
+    it('Ctrl+E (5) moves cursor to end', function()
+        local s = new_state()
+        s.cur_line = 'hello'; s.cur_pos = 2
+        local action = input._process_byte(s, 5, utf8, 80)
+        assert.equals(6, s.cur_pos)
+        assert.equals('redraw', action)
+    end)
+
+    it('Ctrl+E accounts for multi-byte chars', function()
+        local s = new_state()
+        s.cur_line = 'Привет'; s.cur_pos = 1
+        input._process_byte(s, 5, utf8, 80)
+        assert.equals(6, utf8.char_count(s.cur_line))
+        assert.equals(7, s.cur_pos)
+    end)
+
+    it('Ctrl+W (23) deletes previous word', function()
+        local s = new_state()
+        s.cur_line = 'hello world'; s.cur_pos = 12
+        local action = input._process_byte(s, 23, utf8, 80)
+        assert.equals('hello ', s.cur_line)
+        assert.equals(7, s.cur_pos)
+        assert.equals('redraw', action)
+    end)
+
+    it('Ctrl+W keeps the whitespace preceding the deleted word', function()
+        -- Readline semantics: only the word itself is removed, the gap before
+        -- it stays intact so the user can keep typing in the same column.
+        local s = new_state()
+        s.cur_line = 'hello   world'; s.cur_pos = 14
+        input._process_byte(s, 23, utf8, 80)
+        assert.equals('hello   ', s.cur_line)
+        assert.equals(9, s.cur_pos)
+    end)
+
+    it('Ctrl+W on empty prefix is a no-op', function()
+        local s = new_state()
+        s.cur_line = 'hello'; s.cur_pos = 1
+        local action = input._process_byte(s, 23, utf8, 80)
+        assert.equals('hello', s.cur_line)
+        assert.equals(1, s.cur_pos)
+        assert.equals('redraw', action)
+    end)
+
+    it('Ctrl+W preserves the text after the cursor', function()
+        local s = new_state()
+        s.cur_line = 'foo bar baz'; s.cur_pos = 8
+        input._process_byte(s, 23, utf8, 80)
+        assert.equals('foo  baz', s.cur_line)
+        assert.equals(5, s.cur_pos)
+    end)
+
+    it('Ctrl+W does not split multi-byte sequences', function()
+        local s = new_state()
+        s.cur_line = 'Привет мир'; s.cur_pos = 12
+        input._process_byte(s, 23, utf8, 80)
+        assert.equals('Привет ', s.cur_line)
+        assert.equals(7, utf8.char_count(s.cur_line))
+        assert.equals(8, s.cur_pos)
+    end)
+
+    it('Ctrl+K (11) truncates at cursor', function()
+        local s = new_state()
+        s.cur_line = 'hello world'; s.cur_pos = 7
+        local action = input._process_byte(s, 11, utf8, 80)
+        assert.equals('hello ', s.cur_line)
+        assert.equals('redraw', action)
+    end)
+
+    it('Ctrl+K at end of line is a no-op', function()
+        local s = new_state()
+        s.cur_line = 'hello'; s.cur_pos = 6
+        input._process_byte(s, 11, utf8, 80)
+        assert.equals('hello', s.cur_line)
+    end)
+
+    it('Ctrl+U (21) clears the line', function()
+        local s = new_state()
+        s.cur_line = 'hello'; s.cur_pos = 3
+        local action = input._process_byte(s, 21, utf8, 80)
+        assert.equals('', s.cur_line)
+        assert.equals(1, s.cur_pos)
+        assert.equals('redraw', action)
+    end)
+
+    it('Ctrl+L (12) requests redraw', function()
+        local s = new_state()
+        s.cur_line = 'hello'; s.cur_pos = 6
+        local action = input._process_byte(s, 12, utf8, 80)
+        assert.equals('redraw', action)
+        assert.equals('hello', s.cur_line)
+    end)
+
+    it('new bindings do not shadow Ctrl+C or Ctrl+D', function()
+        local s = new_state()
+        assert.equals('cancel', input._process_byte(s, 3, utf8, 80))
+        local s2 = new_state()
+        s2.cur_line = 'payload'
+        assert.equals('submit', input._process_byte(s2, 4, utf8, 80))
+    end)
+end)
+
+-- ============================================================================
+-- CSI PARAMETER RANGE (digits only)
+-- ============================================================================
+describe('ui/input.lua — CSI parameter range', function()
+    local utf8 = input._utf8
+    local function new_state()
+        return {
+            lines = {}, lines_below = {}, cur_line = "", cur_pos = 1,
+            esc_state = 0, esc_buf = "",
+            hist_idx = 0, hist_branch = nil,
+        }
+    end
+
+    local function feed(s, ...)
+        local actions = {}
+        for _, b in ipairs({...}) do
+            table.insert(actions, input._process_byte(s, b, utf8, 80))
+        end
+        return actions
+    end
+
+    it('digit parameters accumulate into a home binding', function()
+        local s = new_state()
+        s.cur_line = 'hello'; s.cur_pos = 4
+        feed(s, 27, 91, 49, 126)  -- ESC [ 1 ~
+        assert.equals(1, s.cur_pos)
+        assert.equals(0, s.esc_state)
+        assert.equals('', s.esc_buf)
+    end)
+
+    it('multi-digit parameters accumulate correctly', function()
+        local s = new_state()
+        local actions = feed(s, 27, 91, 50, 48, 48, 126)  -- ESC [ 2 0 0 ~
+        assert.equals('start_paste', actions[#actions])
+    end)
+
+    it('non-digit terminator resets esc_state', function()
+        local s = new_state()
+        feed(s, 27, 91, 58)  -- ESC [ :
+        assert.equals(0, s.esc_state)
+        assert.equals('', s.esc_buf)
+    end)
+
+    it('semicolon does not accumulate into esc_buf', function()
+        local s = new_state()
+        feed(s, 27, 91, 59)  -- ESC [ ;
+        assert.equals('', s.esc_buf)
+        assert.equals(0, s.esc_state)
+    end)
+
+    it('slash does not accumulate into esc_buf', function()
+        local s = new_state()
+        feed(s, 27, 91, 47)  -- ESC [ /
+        assert.equals('', s.esc_buf)
+        assert.equals(0, s.esc_state)
+    end)
+
+    it('digits still accumulate in the parameter state', function()
+        local s = new_state()
+        feed(s, 27, 91, 51)  -- ESC [ 3
+        assert.equals(3, s.esc_state)
+        assert.equals('3', s.esc_buf)
+    end)
+end)

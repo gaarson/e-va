@@ -3,6 +3,44 @@ local os = require("os")
 local utils = require("utils")
 -- Cache for .env file values (fallback when os.getenv is empty)
 local _env_cache = {}
+-- Optional dependency: used ONLY to reject non-regular files (directories, fifos, ...)
+-- before opening them. Must stay optional — absence of lfs just means we rely on
+-- the pcall guards below.
+local lfs_ok, lfs = pcall(require, "lfs")
+--- Parse a single .env file into _env_cache. NEVER raises.
+-- Why this exists: on Linux/glibc fopen(dir, "r") SUCCEEDS — the EISDIR ("Is a directory")
+-- error only surfaces when the stream is actually READ. So a directory-valued ENV_PATH (or any
+-- unreadable/non-regular path) used to raise inside f:lines() and kill the agent at require
+-- time. Every step here is therefore guarded: bad input, missing file, directory, permission
+-- error or a mid-read failure are all silently skipped so agent startup can never abort.
+-- @param path string|nil candidate .env path
+-- @return boolean true when the file was parsed, nil otherwise
+local function load_env_file(path)
+    if type(path) ~= "string" or path == "" then return nil end
+    -- Cheap pre-check when lfs is available: skip anything that is not a regular file.
+    if lfs_ok and lfs then
+        local attrs = lfs.attributes(path, "mode")
+        if attrs ~= "file" then return nil end
+    end
+    local ok_open, f = pcall(io.open, path, "r")
+    if not ok_open or not f then return nil end
+    -- Reading is where EISDIR / I/O errors surface, so iterate under pcall too.
+    local ok_read = pcall(function()
+        for line in f:lines() do
+            line = line:gsub("^%s+", ""):gsub("%s+$", "")
+            if line ~= "" and not line:match("^#") then
+                local k, v = line:match("^([A-Za-z_][A-Za-z0-9_]*)=(.*)")
+                if k and v then
+                    v = v:gsub('^"', ''):gsub('"$', ''):gsub("^'", ''):gsub("'$", "")
+                    _env_cache[k] = v
+                end
+            end
+        end
+    end)
+    pcall(function() f:close() end)
+    if not ok_read then return nil end
+    return true
+end
 --- Resolve an environment variable, falling back to .env file parsing.
 -- Tries os.getenv first, then parses .env files from known paths.
 local function resolve_env(key, default)
@@ -14,29 +52,18 @@ local function resolve_env(key, default)
     if _env_cache[key] then
         return _env_cache[key]
     end
-    -- Parse .env files from known paths
+    -- Parse .env files from known paths (order and precedence are significant: first hit wins)
     local env_paths = {
         os.getenv("ENV_PATH"),
         os.getenv("AGENT_HOME") and os.getenv("AGENT_HOME") .. "/.env",
         os.getenv("PROJECT_ROOT") and os.getenv("PROJECT_ROOT") .. "/.env",
         "./.env",
     }
+    local seen = {}
     for _, path in ipairs(env_paths) do
-        if path then
-            local f = io.open(path, "r")
-            if f then
-                for line in f:lines() do
-                    line = line:gsub("^%s+", ""):gsub("%s+$", "")
-                    if line ~= "" and not line:match("^#") then
-                        local k, v = line:match("^([A-Za-z_][A-Za-z0-9_]*)=(.*)")
-                        if k and v then
-                            v = v:gsub('^"', ''):gsub('"$', ''):gsub("^'", ''):gsub("'$", "")
-                            _env_cache[k] = v
-                        end
-                    end
-                end
-                f:close()
-            end
+        if type(path) == "string" and path ~= "" and not seen[path] then
+            seen[path] = true
+            load_env_file(path)
         end
     end
     val = _env_cache[key]
@@ -44,6 +71,22 @@ local function resolve_env(key, default)
         return val
     end
     return default
+end
+-- Valid values for the global security policy (mirrors ui/security_prompt.lua VALID_MODES).
+local VALID_SECURITY_MODES = { auto_approve = true, prompt = true, auto_deny = true }
+--- Resolve the effective shell security policy.
+-- Precedence: EVA_SECURITY_MODE env var -> legacy EVA_NON_TTY_MODE -> 'auto_approve'.
+-- An invalid value falls back to the default instead of failing the run.
+-- @param lookup function|nil: key -> value resolver; defaults to resolve_env (which also
+--   parses .env files). Injectable ONLY so tests can fake the environment without os.setenv.
+-- @return string one of 'auto_approve' | 'prompt' | 'auto_deny'
+function M.resolve_security_mode(lookup)
+    lookup = lookup or resolve_env
+    local raw = lookup('EVA_SECURITY_MODE') or lookup('EVA_NON_TTY_MODE')
+    if raw == nil or raw == '' then return 'auto_approve' end
+    raw = tostring(raw):gsub('^%s+', ''):gsub('%s+$', '')
+    if VALID_SECURITY_MODES[raw] then return raw end
+    return 'auto_approve'
 end
 local function get_api_key()
     local key = os.getenv("LLM_API_KEY")
@@ -58,6 +101,13 @@ end
 function M.get()
     local cfg = {}
     cfg.PROJECT_ROOT = os.getenv("PROJECT_ROOT") or "."
+    -- [ENV] Single entry point for running the test suite. context/environment.lua advertises it in
+    -- the ENVIRONMENT section ONLY when this path actually exists on disk, so a stale/renamed script
+    -- can never be claimed as available. Override with E_VA_TEST_COMMAND.
+    cfg.TEST_COMMAND = os.getenv("E_VA_TEST_COMMAND") or "./run_tests.sh"
+    -- [ENV] TTL (seconds) for recomputing VOLATILE facts (git branch / dirty count). Also capped at
+    -- one recomputation per turn regardless of this value. Invalid/absent values fall back to 60.
+    cfg.ENV_TTL_SECONDS = tonumber(os.getenv("E_VA_ENV_TTL")) or 60
 
     cfg.MCP_SERVERS = {}
 
@@ -67,7 +117,7 @@ function M.get()
     -- }
 
     cfg.LIMITS = {
-        MAX_CONTEXT = 90000,
+        MAX_CONTEXT = 112000,
         RESERVED_OUTPUT = 5000,
         SYSTEM_PROMPT_ESTIMATE = 6000,
         MEMORY_RATIO = 0.8,
@@ -76,7 +126,28 @@ function M.get()
         SHELL_TIMEOUT = 60,           -- seconds, hard timeout for non-interactive shell
         MS_EPISODE_MAX_SECONDS = 300, -- [MSV6:episode-budget] wall-clock cap per ro/mixed episode
     }
-
+    -- ========================================================================
+    -- [CFG-PRECEDENCE] PRECEDENCE TRAP: this table vs. context/config.lua
+    --
+    -- context/context_flow.lua builds the effective config as:
+    --     self.flow_config = utils.deep_merge(M.DEFAULT_CONFIG, flow_config or {})
+    -- where M.DEFAULT_CONFIG comes from context/config.lua and flow_config is
+    -- cfg.CONTEXT_FLOW from THIS file. Therefore THIS FILE WINS on every
+    -- overlapping key: any key repeated below overrides the context/config.lua
+    -- value, and editing that value there has NO effect for those keys.
+    --
+    -- Currently divergent keys (here vs. context/config.lua default):
+    --   storage.max_history_messages                     100     vs 200
+    --   storage.max_history_tokens                      50000   vs 160000
+    --   context_injection.mode                          append_to_last_user vs stable_append
+    --   context_injection.max_recency_tokens            20000   vs 4000
+    --   context_injection.max_search_digest_tokens      20000   vs 2000
+    --   model_profiles.coding.max_recency_tokens        50000   vs 6000
+    --   model_profiles.coding.storage.max_history_tokens 40000  vs 120000
+    --
+    -- Changing a number here changes runtime behaviour. Do not "reconcile" the
+    -- two files casually.
+    -- ========================================================================
     cfg.CONTEXT_FLOW = {
         storage = {
             max_history_messages = 100,
@@ -89,6 +160,16 @@ function M.get()
             search_digest_enabled = true,
             max_recency_tokens = 20000,
             max_search_digest_tokens = 20000,
+            -- [MSV5:reasoning-echo] Replay the agent's OWN previous chain-of-thought into the
+            -- recency block so it continues instead of re-deriving. Values mirror the defaults in
+            -- context/config.lua (M.DEFAULT_CONFIG.context_injection.reasoning_echo); this table is
+            -- merged over those defaults key-by-key, so keep them in sync if you change behavior.
+            reasoning_echo = {
+                enabled = true,      -- false disables injection entirely (no <your_previous_reasoning> block)
+                max_thoughts = 1,    -- how many recent thoughts are replayed (newest first)
+                max_chars = false,    -- per-thought cap; longer text is utf8_safe_truncate'd + "...[truncated]"
+                max_turn_age = 3,    -- freshness window in turns; older thoughts are skipped
+            },
         },
         compression = {
             max_tool_output_bytes = 131072,
@@ -100,6 +181,10 @@ function M.get()
             syntax_reinject_manifest = false,      -- true = full manifest even on 1st attempt
             syntax_guard_ignore_code_fences = true,-- ignore ```lua/```text examples in prose
             auto_squash_on_mutation = true,
+            -- [SYNC] Must stay in sync with context/config.lua DEFAULT_CONFIG.command_flow.continuation_prompt.
+            -- agent/recovery.lua reads the RAW UNMERGED config, so a missing key here silently
+            -- changes the continuation prompt instead of agreeing with the merged default.
+            continuation_prompt = "ok",
             -- Commands exempt from dedup. Patterns ending with '*' are treated as prefix wildcards
             -- (e.g., "mcp_browser_*" exempts all mcp_browser_* variants like mcp_browser_go_to, mcp_browser_click, etc.)
             -- "shell*" exempts all shell:* commands (shell:ls, shell:npm run build, etc.)
@@ -116,12 +201,12 @@ function M.get()
         model_profiles = {
             reasoning = {
                 context_injection = { mode = "separate_message" },
-                command_flow = { strict_parsing = true, max_retries = 5 },
+                command_flow = { max_retries = 5 },
                 storage = { squash_threshold_tokens = 90000 }
             },
             coding = {
                 context_injection = { mode = "append_to_last_user", max_recency_tokens = 50000 },
-                command_flow = { auto_squash_on_mutation = true, reinforcement_interval = 3 },
+                command_flow = { auto_squash_on_mutation = true },
                 storage = { max_history_tokens = 40000 }
             }
         }
@@ -130,8 +215,15 @@ function M.get()
     cfg.PIPELINE_SETTINGS = {
         MAX_TURNS = 420,
         ABORT_ON_FATAL = true,
+        -- DEPRECATED/INERT: no code reads this key. The effective injection mode is
+        -- CONTEXT_FLOW.context_injection.mode. Kept for backward compatibility only.
         CONTEXT_INJECTION_MODE = "separate_message", -- "separate_message" or "append_to_last_user"
-        SHELL_SECURITY = "auto_approve",  -- "auto_approve" | "prompt" | "auto_deny"
+        -- Security policy for ALL confirmation gates (shell tool, manifest HITL,
+        -- session restore). Applies in BOTH interactive terminal and non-TTY runs.
+        -- "auto_approve" = run without asking | "prompt" = ask when a TTY exists | "auto_deny" = block
+        -- This default may be overridden by the EVA_SECURITY_MODE env var (or legacy
+        -- EVA_NON_TTY_MODE), which takes precedence over it. Invalid values fall back to auto_approve.
+        SHELL_SECURITY = M.resolve_security_mode(),
     }
 
     cfg.HANDOFF = {
@@ -148,10 +240,22 @@ function M.get()
         max_knowledge_base_files = 100,    -- Increased from 50 to 100
         pin_plan_targets = true,           -- NEW: Automatically pin all execution plan target files
         max_delegate_file_tokens = 15000,  -- NEW: Max tokens per file for delegate_plan auto-loading
+        max_delegate_files = 15,           -- NEW: Max number of plan targets delegate_plan auto-loads
         -- NEW: Enable CODER to send error summaries back to ARCHITECT for plan adjustment
         feedback_to_architect = true,
         feedback_sections = { "tasks_completed", "tasks_failed", "errors_encountered", "plan_deviations", "recommendations" },
         max_feedback_tokens = 8192,
+        -- NEW: Lazy handoff mode. When true, every NON-plan file handed to the next
+        -- stage is injected as a one-line <handoff_file .../> stub instead of its full
+        -- content; the receiving agent pulls bodies on demand via read_file.
+        -- Execution-plan targets are ALWAYS injected in full regardless of this flag.
+        lazy_mode = false,
+        -- NEW: Byte ceiling above which a file is forced into lazy form even when
+        -- lazy_mode is off. Measured against raw file content length in characters.
+        max_handoff_file_size = 50000,
+        -- NEW: Drop a file from the knowledge_base once it has been injected into the
+        -- next agent's history, freeing memory. Plan targets are never evicted.
+        evict_from_kb_after_handoff = false,
     }
     -- Circuit breaker configuration for tool failures
     cfg.CIRCUIT_BREAKER = {
@@ -260,30 +364,7 @@ function M.get()
         -- }
     }
 
-
     cfg.AGENTS = {
-        ANALYZER = {
-            name = "ANALYZER",
-            url = resolve_env("LLM_BASE_URL", "http://localhost:8000/v1/chat/completions"),
-            token = get_api_key(),
-            is_reasoning = true,
-            model = resolve_env("LLM_MODEL", "local_model"),
-            params = utils.deep_merge(BASE_PARAMS, SAMPLERS.ANALYTICAL),
-            prompt_file = "prompts/architect.md",
-            allowed_tools = {
-              "read_file",
-              "read_chunk",
-              "search",
-              "explore_tree",
-              "shell",
-              "delegate_plan",
-              "task_complete",
-              "outline",
-              "pin",
-              "unpin",
-              "optimize_context",
-            }
-        },
         ARCHITECT = {
             name = "ARCHITECT",
             url = resolve_env("LLM_BASE_URL", "http://localhost:8000/v1/chat/completions"),
@@ -335,12 +416,13 @@ function M.get()
     }
 
     cfg.PIPELINE = {
-        -- { stage = "ANALYSIS_AND_PLANNING", agents = { "ANALYZER" }, mode = "sequential" },
         { stage = "REVIEW_AND_CHAT", agents = { "ARCHITECT" }, mode = "interactive" },
         { stage = "IMPLEMENTATION", agents = { "CODER" }, mode = "interactive" }
     }
-
     return cfg
 end
-
+-- Exposed for specs ONLY (__tests__/test_config_env_loader.lua). Not part of the public API:
+-- production code must go through M.get() / M.resolve_security_mode().
+M._load_env_file = load_env_file
+M._env_cache = _env_cache
 return M
