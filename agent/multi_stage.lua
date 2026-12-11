@@ -19,7 +19,13 @@ function M.run_multi_stage_loop(multi_exec, agent_name, agent_cfg, last_user_msg
     label = label or "MULTI-STAGE"
     local status_server = require("status_server")
     local tool_registry = require("tool_registry")
-    local history = ctx.history[agent_name] or {}
+    -- Materialise the agent's history table BEFORE capturing it.
+    -- `ctx.history[agent_name] or {}` used to return a throwaway table that was never
+    -- written back into ctx.history, so every message appended during the episode was
+    -- silently discarded and `checkpoint` was frozen at 0 (breaking the
+    -- "truncate to checkpoint" contract documented in agent/stage_call.lua).
+    if not ctx.history[agent_name] then ctx.history[agent_name] = {} end
+    local history = ctx.history[agent_name]
     local checkpoint = #history
     -- [MSV2:prefix-reuse] reuse the exact messages of the last main-lane request when provided
     local prefix

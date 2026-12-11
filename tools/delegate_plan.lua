@@ -64,7 +64,7 @@ This tool is marked [MS] (Multi-Stage). When you see this tag, use the SHORT-FOR
     },
 }
 local function register(registry)
-    registry.register("delegate_plan", "Delegates execution plan to next agent (CODER). Auto-loads up to 15 target files into context (max 15000 tokens each) and pins them. Triggers PIPELINE_NEXT_STAGE signal.", "||| COMMAND |||\ndelegate_plan:\n{\n  \"plan\": [{\"file\": \"src/main.c\", \"instruction\": \"Fix bounds checking in array access\"}],\n  \"memo\": \"The CODER agent is BLIND. This memo is their ONLY context. Include: what to do, why, exact file paths, expected behavior, constraints, and any relevant code snippets or patterns.\"\n}\n||| END_COMMAND |||\n\nJSON SCHEMA:\n{\n  \"plan\": [{\"file\": \"<path>\", \"instruction\": \"<atomic task>\"}],\n  \"memo\": \"<rich context string>\"\n}\n\nRULES:\n- 'plan' must be non-empty array. Each item needs 'file' and 'instruction'.\n- 'memo' is CRITICAL: the receiving agent sees ONLY this + auto-loaded files.\n- Instructions must be atomic and verifiable.\n- Backticks in JSON are stripped before parsing.\n\nSIDE-EFFECTS:\n- Auto-loads up to 15 files from plan into knowledge_base (max 15000 tokens/file).\n- All loaded files are PINNED (survive context compression).\n- Sets ctx.execution_plan and ctx.current_task_index=1.\n- Returns signal PIPELINE_NEXT_STAGE (advances pipeline).\n- MS SHORT-FORM: 'delegate_plan:' (no JSON) routes to multi-stage pipeline.", function(args, ctx, agent_name)
+    registry.register("delegate_plan", "Delegates execution plan to next agent (CODER). Auto-loads plan target files into context subject to configured count and per-file token caps, and pins them. Triggers PIPELINE_NEXT_STAGE signal.", "||| COMMAND |||\ndelegate_plan:\n{\n  \"plan\": [{\"file\": \"src/main.c\", \"instruction\": \"Fix bounds checking in array access\"}],\n  \"memo\": \"The CODER agent is BLIND. This memo is their ONLY context. Include: what to do, why, exact file paths, expected behavior, constraints, and any relevant code snippets or patterns.\"\n}\n||| END_COMMAND |||\n\nJSON SCHEMA:\n{\n  \"plan\": [{\"file\": \"<path>\", \"instruction\": \"<atomic task>\"}],\n  \"memo\": \"<rich context string>\"\n}\n\nRULES:\n- 'plan' must be non-empty array. Each item needs 'file' and 'instruction'.\n- 'memo' is CRITICAL: the receiving agent sees ONLY this + auto-loaded files.\n- Instructions must be atomic and verifiable.\n- Backticks in JSON are stripped before parsing.\n\nSIDE-EFFECTS:\n- Auto-loads plan target files into knowledge_base, subject to configured count and per-file token caps (config.HANDOFF).\n- All loaded files are PINNED (survive context compression).\n- Sets ctx.execution_plan and ctx.current_task_index=1.\n- Returns signal PIPELINE_NEXT_STAGE (advances pipeline).\n- MS SHORT-FORM: 'delegate_plan:' (no JSON) routes to multi-stage pipeline.", function(args, ctx, agent_name)
         local json_match = utils.trim(args:gsub("`+", ""))
         local status, payload = pcall(function() return json:decode(json_match) end)
         local plan = nil
@@ -88,8 +88,11 @@ local function register(registry)
             local loaded_files = {}
             local skipped_files = {}
             local pinned_files_list = {}
-            local max_files = 15 -- Increased from 5 to 15
-            local max_tokens_per_file = 15000 -- Increased from 5000 to 15000
+            -- Both ceilings come from config.HANDOFF so operators can tune them without
+            -- editing this module. The literals previously lived here as magic numbers.
+            local handoff_cfg = (ctx.config and ctx.config.HANDOFF) or {}
+            local max_files = handoff_cfg.max_delegate_files or 15
+            local max_tokens_per_file = handoff_cfg.max_delegate_file_tokens or 15000
             for _, task in ipairs(plan) do
                 if task.file and #loaded_files < max_files then
                     local rel_path = utils.normalize_path(ctx.config.PROJECT_ROOT, task.file)
@@ -97,7 +100,7 @@ local function register(registry)
                         local full_path = ctx.config.PROJECT_ROOT .. "/" .. rel_path
                         local content = utils.read_file_range(full_path)
                         if content then
-                            -- Проверка размера файла (не более 15000 токенов)
+                            -- Size gate: reject files above the configured token ceiling.
                             local token_count = ctx:estimate_tokens(content)
                             if token_count <= max_tokens_per_file then
                                 ctx:add_file(rel_path, content)

@@ -117,7 +117,7 @@ function M.get()
     -- }
 
     cfg.LIMITS = {
-        MAX_CONTEXT = 99000,
+        MAX_CONTEXT = 112000,
         RESERVED_OUTPUT = 5000,
         SYSTEM_PROMPT_ESTIMATE = 6000,
         MEMORY_RATIO = 0.8,
@@ -240,10 +240,22 @@ function M.get()
         max_knowledge_base_files = 100,    -- Increased from 50 to 100
         pin_plan_targets = true,           -- NEW: Automatically pin all execution plan target files
         max_delegate_file_tokens = 15000,  -- NEW: Max tokens per file for delegate_plan auto-loading
+        max_delegate_files = 15,           -- NEW: Max number of plan targets delegate_plan auto-loads
         -- NEW: Enable CODER to send error summaries back to ARCHITECT for plan adjustment
         feedback_to_architect = true,
         feedback_sections = { "tasks_completed", "tasks_failed", "errors_encountered", "plan_deviations", "recommendations" },
         max_feedback_tokens = 8192,
+        -- NEW: Lazy handoff mode. When true, every NON-plan file handed to the next
+        -- stage is injected as a one-line <handoff_file .../> stub instead of its full
+        -- content; the receiving agent pulls bodies on demand via read_file.
+        -- Execution-plan targets are ALWAYS injected in full regardless of this flag.
+        lazy_mode = false,
+        -- NEW: Byte ceiling above which a file is forced into lazy form even when
+        -- lazy_mode is off. Measured against raw file content length in characters.
+        max_handoff_file_size = 50000,
+        -- NEW: Drop a file from the knowledge_base once it has been injected into the
+        -- next agent's history, freeing memory. Plan targets are never evicted.
+        evict_from_kb_after_handoff = false,
     }
     -- Circuit breaker configuration for tool failures
     cfg.CIRCUIT_BREAKER = {

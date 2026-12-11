@@ -360,20 +360,23 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                 -- Handoff logic before forward stage transition
                 if config.HANDOFF and config.HANDOFF.enabled and last_active_agent then
                     local agent_cfg = config.AGENTS[last_active_agent]
-                    local existing_memo = ctx.handoff_memo  -- Preserve rich memo from delegate_plan
+                    -- generate_handoff_memo() already embeds ctx.handoff_memo inside an
+                    -- <architect_instructions> block, so re-wrapping it here duplicated
+                    -- the architect's text twice in every downstream prompt.
                     local memo = ctx:generate_handoff_memo(last_active_agent, agent_cfg)
-                    if existing_memo and existing_memo ~= "" then
-                        memo = "[ARCHITECT INSTRUCTIONS]\n" .. existing_memo .. "\n\n[STRUCTURAL CONTEXT]\n" .. memo
-                    end
                     ctx:set_handoff_memo(memo)
                     ctx:clear_history_for_stage(config.HANDOFF.clear_history)
                     ui.printer.highlight(string.format("[HANDOFF] Generated memo for agent '%s'. Strategy: %s", last_active_agent, config.HANDOFF.clear_history), ui.colors.cyan)
-                    -- Load files from plan
-                    if config.HANDOFF.auto_load_plan_files then
-                        ctx:get_handoff_files()
-                    end
+                    -- NOTE: inject_handoff_files() below already resolves the file set via
+                    -- get_handoff_files(), which always lists execution_plan targets first.
+                    -- The former standalone call under auto_load_plan_files only discarded
+                    -- its return value, so it has been removed. auto_load_plan_files is now
+                    -- honoured by the guard below instead: it keeps plan targets flowing even
+                    -- when every pass_* flag is off (get_handoff_files() adds plan targets
+                    -- unconditionally, so the guard is the only thing that could block them).
                     -- Inject files into context of next stage
-                    if config.HANDOFF.pass_knowledge_base or config.HANDOFF.pass_pinned_files or config.HANDOFF.pass_requested_files then
+                    if config.HANDOFF.pass_knowledge_base or config.HANDOFF.pass_pinned_files
+                       or config.HANDOFF.pass_requested_files or config.HANDOFF.auto_load_plan_files then
                         local next_agent = config.PIPELINE[current_stage_idx + 1] and config.PIPELINE[current_stage_idx + 1].agents[1] or "CODER"
                         ctx:inject_handoff_files(next_agent)
                     end
