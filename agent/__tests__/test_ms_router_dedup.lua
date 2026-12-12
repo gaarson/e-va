@@ -33,4 +33,37 @@ describe("MS router dedup", function()
     assert.is_not_nil(r3)
     assert.equals("run", r3.action)
   end)
+  -- [MS-SHORTFORM] The duplicate-block notice must steer back to the SHORT FORM. It used to say
+  -- "issue the FULL command with a new payload", which contradicted the manifest mandate and asked
+  -- for a body the worker regenerates anyway.
+  describe("duplicate-block guidance", function()
+    local captured
+    before_each(function()
+      captured = {}
+      function ctx:add_message(agent, role, content, kind)
+        table.insert(captured, { agent = agent, role = role, content = content, kind = kind })
+      end
+    end)
+    it("recommends the short form and never asks for a payload", function()
+      manager.add_ms_executed(ctx, "patch:a.lua")
+      local r = router.route("||| COMMAND |||\npatch:a.lua\n||| END_COMMAND |||", "A", cfg, ctx, config, {}, 1)
+      assert.is_not_nil(r)
+      assert.equals("duplicate", r.action)
+      assert.equals(1, #captured)
+      local msg = captured[1].content
+      assert.is_not_nil(msg:find("SAME SHORT FORM", 1, true))
+      assert.is_not_nil(msg:find("NEVER paste file content", 1, true))
+      assert.is_nil(msg:find("issue the FULL command", 1, true))
+      -- The blocked command must still be echoed so the agent knows WHICH one was refused.
+      assert.is_not_nil(msg:find("patch:a.lua", 1, true))
+    end)
+    it("mark_file_mutated clears the key so the same bare command runs again", function()
+      manager.add_ms_executed(ctx, "patch:a.lua")
+      manager.mark_file_mutated(ctx, "a.lua")
+      local r = router.route("||| COMMAND |||\npatch:a.lua\n||| END_COMMAND |||", "A", cfg, ctx, config, {}, 1)
+      assert.is_not_nil(r)
+      assert.equals("run", r.action)
+      assert.equals(0, #captured)
+    end)
+  end)
 end)
