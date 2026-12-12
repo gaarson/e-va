@@ -1,7 +1,13 @@
 local utils = require("utils")
+-- [MSV6:shell-quote] Same helper tools/mcp_client.lua uses for mkdir/find. Hand-rolled
+-- single-quoting is NOT safe: the path jail rejects a leading '/' and '..' segments but lets a
+-- bare quote through, so "foo'; rm -rf ~ ;'.lua" breaks out of the quoted shell string.
+local strings = require("utils.strings")
 local CREATE_FILE_MANIFEST = {
     is_mutation = true,
-    args_format = 'raw: <path> on the first line, then the full file content verbatim',
+    -- [MS-SHORTFORM] Short form LEADS. The manifest args_format is the last thing the model reads
+    -- before emitting a command, so it must never end with "paste the whole file".
+    args_format = 'SHORT FORM (required for [MS]): create_file:<path> — path only, NO content; the multi-stage pipeline generates it. Full form (only when multi-stage is disabled): <path> on line 1, then the full file content verbatim',
     validate_payload = function(payload)
         if not payload or utils.trim(payload) == "" then
             return false, "create_file payload is empty."
@@ -12,6 +18,11 @@ classify = function(result)
         local output = type(result) == "table" and tostring(result.output or "") or tostring(result or "")
         local signal = type(result) == "table" and tostring(result.signal or "") or ""
         if signal == "FAILURE" or signal == "ERROR" then return false, "signal=" .. signal end
+        -- [MS-DENIAL-VISIBLE] The overwrite guard and the path jail both answer with
+        -- signal='DENIED' and output starting '[SECURITY DENY]'. result_ingest.detect_failure only
+        -- tests FAILURE/ERROR, so without this the multi-stage lane scored a REFUSED write as a
+        -- successful file creation and the agent proceeded on a false belief.
+        if output:find("[SECURITY DENY]", 1, true) then return false, 'Security denial - file not written' end
         if output:find("[DISK ERROR]", 1, true) then return false, 'Disk error during file creation' end
         if output:find("[MCP EXECUTION ERROR]", 1, true) then return false, 'MCP execution error' end
         if output:find("[ERROR]", 1, true) then return false, 'File creation error' end
@@ -50,7 +61,10 @@ This tool is marked [MS] (Multi-Stage). When you see this tag, use the SHORT-FOR
     },
 }
 local function register(registry)
-    registry.register("create_file", "Creates a new file (or overwrites existing). Auto-creates parent directories. Creates .bak backup if file already exists. Multi-stage: use short-form create_file:file/path for MS pipeline.", "||| COMMAND |||\ncreate_file:src/new_module.lua\n\nlocal M = {}\nreturn M\n||| END_COMMAND |||\n\nFORMAT:\n- Line 1 after create_file: = file path.\n- All remaining lines = file content (verbatim, no fences).\n\nBEHAVIOR:\n- Auto-creates parent directories (mkdir -p).\n- If file exists: creates .bak backup (if config.CREATE_BACKUPS ~= false), then overwrites.\n- On success: signal MUTATION_SUCCESS.\n- MS SHORT-FORM: create_file:file/path (no content) -> routes to multi-stage pipeline.", function(args, ctx, agent_name)
+    -- [MS-SHORTFORM] desc + usage are reordered short-form-FIRST: models copy the first example
+    -- they see, so the full-content form must not be the leading illustration. The exec function
+    -- below still accepts the full form (worker + direct lane depend on it).
+    registry.register("create_file", "MS SHORT-FORM (required): create_file:<path> — path only, NO content; the multi-stage pipeline generates it. Creates a NEW file. Auto-creates parent directories. REFUSES to overwrite an existing file unless config.ALLOW_EXISTING_FILE_OVERWRITE is true.", "MS SHORT-FORM (preferred): create_file:src/new_module.lua  <- path only, no content; the multi-stage pipeline generates the content.\n\nFull form (only when multi-stage is disabled):\n||| COMMAND |||\ncreate_file:src/new_module.lua\n\nlocal M = {}\nreturn M\n||| END_COMMAND |||\n\nFORMAT:\n- Line 1 after create_file: = file path.\n- All remaining lines = file content (verbatim, no fences).\n\nBEHAVIOR:\n- Auto-creates parent directories (mkdir -p).\n- If the file already exists: REFUSED with signal DENIED, unless config.ALLOW_EXISTING_FILE_OVERWRITE is true. Use patch:<path> to modify it.\n- On success: signal MUTATION_SUCCESS.", function(args, ctx, agent_name)
         local lines = {}
         for line in args:gmatch("([^\n]*)\n?") do
             table.insert(lines, line)
@@ -97,10 +111,26 @@ local function register(registry)
                 full_path = root .. "/" .. rel_path
             end
         end
+        -- [MS-OVERWRITE-GUARD] Multi-stage makes an overwrite one token away: a bare
+        -- 'create_file:config.lua' is a perfectly valid command and the worker will happily
+        -- regenerate the WHOLE file over the tracked version. CREATE_BACKUPS is false and
+        -- ms.policy.hitl_on_mutate is false, so nothing else stands between that token and
+        -- silent data loss. Refuse unless the operator explicitly opted in.
+        -- PROVENANCE ESCAPE HATCH: a file THIS session created is our own artifact, not user data.
+        -- The MS review loop returns to generate->execute with the SAME payload on a REVISE verdict,
+        -- so without this the second iteration DENIES the very file its predecessor just wrote and
+        -- revisions to a freshly created file could never land. Pre-existing files stay protected.
+        local created_here = ctx.file_states and ctx.file_states[rel_path] == "CREATED"
+        if utils.file_exists(full_path) and not created_here and not (ctx.config.ALLOW_EXISTING_FILE_OVERWRITE == true) then
+            return {
+                output = "[SECURITY DENY]: '" .. rel_path .. "' already exists. create_file refuses to overwrite. Use patch:" .. rel_path .. " to modify it, or read_file first to inspect it.",
+                signal = "DENIED",
+            }
+        end
         -- Create parent directories if needed
         local dir = full_path:match("(.+)/[^/]+$")
         if dir then
-            os.execute(string.format("mkdir -p '%s'", dir))
+            os.execute("mkdir -p " .. strings.shell_quote(dir))
         end
         if ctx.config.CREATE_BACKUPS ~= false and utils.file_exists(full_path) then
             utils.copy_file(full_path, full_path .. ".bak")

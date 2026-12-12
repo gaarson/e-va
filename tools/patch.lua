@@ -3,7 +3,9 @@ local patcher = require("patcher")
 
 local PATCH_MANIFEST = {
     is_mutation = true,
-    args_format = 'raw: <path> on the first line, then <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks',
+    -- [MS-SHORTFORM] Short form LEADS. The manifest args_format is the last thing the model reads
+    -- before emitting a command, so it must never end with "paste the whole diff".
+    args_format = 'SHORT FORM (required for [MS]): patch:<path> — path only, NO blocks; the multi-stage pipeline generates them. Full form (only when multi-stage is disabled): <path> on line 1, then <<<<<<< SEARCH / ======= / >>>>>>> REPLACE blocks',
     validate_payload = function(payload)
         if not payload or utils.trim(payload) == "" then
             return false, "patch payload is empty."
@@ -20,6 +22,10 @@ local PATCH_MANIFEST = {
         local output = type(result) == "table" and tostring(result.output or "") or tostring(result or "")
         local signal = type(result) == "table" and tostring(result.signal or "") or ""
         if signal == "FAILURE" or signal == "ERROR" then return false, "signal=" .. signal end
+        -- [MS-DENIAL-VISIBLE] The path jail answers with signal='DENIED' and output starting
+        -- '[SECURITY DENY]'. result_ingest.detect_failure only tests FAILURE/ERROR, so without this
+        -- the multi-stage lane scored a REFUSED write as a successful patch application.
+        if output:find("[SECURITY DENY]", 1, true) then return false, 'Security denial - file not written' end
         if output:find("[PATCH FAILED]", 1, true) then return false, 'Patch failed to apply' end
         if output:find("[DISK ERROR]", 1, true) then return false, 'Disk error during patch' end
         if output:find("[MCP EXECUTION ERROR]", 1, true) then return false, 'MCP execution error' end
@@ -81,7 +87,10 @@ This tool is marked [MS] (Multi-Stage). When you see this tag, use the SHORT-FOR
 }
 
 local function register(registry)
-    registry.register("patch", "Applies SEARCH/REPLACE diffs to existing files. Requires exact character-for-character match. Creates .bak backup before writing. Multi-stage: use short-form patch:file/path for MS pipeline, or full SEARCH/REPLACE blocks for direct execution.", "||| COMMAND |||\npatch:src/main.c\n<<<<<<< SEARCH\n unchanged context line 1\n code to remove\n unchanged context line 2\n=======\n unchanged context line 1\n new replacement code\n unchanged context line 2\n>>>>>>> REPLACE\n||| END_COMMAND |||\n\nFORMAT:\n- Line 1 after patch: = file path (relative or absolute).\n- Remaining lines = patch body with SEARCH/REPLACE blocks.\n- Multiple blocks allowed (applied sequentially, top-to-bottom).\n\nRULES:\n- SEARCH must match file content EXACTLY (tabs, spaces, newlines).\n- Include 2-4 unchanged context lines for uniqueness.\n- Context lines must be IDENTICAL in SEARCH and REPLACE.\n- No code fences, no explanations, no file path inside blocks.\n\nBEHAVIOR:\n- Creates .bak backup (if config.CREATE_BACKUPS ~= false).\n- On success: returns unified diff + signal MUTATION_SUCCESS.\n- On failure: returns debug info (SEARCH preview, file snippet, contextual hint).\n- MS SHORT-FORM: patch:file/path (no blocks) routes to multi-stage pipeline.", function(args, ctx, agent_name)
+    -- [MS-SHORTFORM] desc + usage are reordered short-form-FIRST: models copy the first example
+    -- they see, so the full SEARCH/REPLACE body must not be the leading illustration. The exec
+    -- function below still accepts the full form (worker + direct lane depend on it).
+    registry.register("patch", "MS SHORT-FORM (required): patch:<path> — path only, NO blocks; the multi-stage pipeline generates them. Applies SEARCH/REPLACE diffs to existing files. Requires exact character-for-character match. Writes a .bak backup only when config.CREATE_BACKUPS is not false.", "MS SHORT-FORM (preferred): patch:src/main.c  <- path only, no blocks; the multi-stage pipeline generates them.\n\nFull form (only when multi-stage is disabled):\n||| COMMAND |||\npatch:src/main.c\n<<<<<<< SEARCH\n unchanged context line 1\n code to remove\n unchanged context line 2\n=======\n unchanged context line 1\n new replacement code\n unchanged context line 2\n>>>>>>> REPLACE\n||| END_COMMAND |||\n\nFORMAT:\n- Line 1 after patch: = file path (relative or absolute).\n- Remaining lines = patch body with SEARCH/REPLACE blocks.\n- Multiple blocks allowed (applied sequentially, top-to-bottom).\n\nRULES:\n- SEARCH must match file content EXACTLY (tabs, spaces, newlines).\n- Include 2-4 unchanged context lines for uniqueness.\n- Context lines must be IDENTICAL in SEARCH and REPLACE.\n- No code fences, no explanations, no file path inside blocks.\n\nBEHAVIOR:\n- Creates .bak backup (if config.CREATE_BACKUPS ~= false).\n- On success: returns unified diff + signal MUTATION_SUCCESS.\n- On failure: returns debug info (SEARCH preview, file snippet, contextual hint).", function(args, ctx, agent_name)
         -- LINE-BASED PATH EXTRACTION (Step 4 fix):
         -- Split args into lines; first non-empty line is the path, rest is the patch body.
 
