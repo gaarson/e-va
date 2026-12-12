@@ -357,28 +357,52 @@ function M.generate_tool_manifest(allowed_tools, agent_cfg)
         "",
         "### ALLOWED TOOLS"
     }
+    -- [MS-LEGEND-GATE] The MULTI-STAGE TOOLS legend is only meaningful for an agent that actually
+    -- HAS a multi-stage tool. ARCHITECT lists no patch and no create_file, yet the legend used to
+    -- render for it too, declaring the short form mandatory for tools it cannot even call.
+    local any_ms = false
     for _, item in ipairs(tools_to_list) do
         -- SKIP MCP children (hidden behind their parent)
         if item.tool.mcp_parent then
             -- skip
         else
             local is_ms = M.is_ms_tool(agent_cfg, item.name) -- [MSV4:ms-wildcard]
+            if is_ms then any_ms = true end
             local ms_tag = is_ms and " [MS]" or ""
             local mcp_tag = item.tool.is_mcp and " [MCP]" or ""
             -- [ARG-FMT] Suffix is CONCATENATED after the formatted name+tags line so the
             -- "`name` [MS]" adjacency asserted by tests stays intact.
+            -- [MS-SHORTFORM] Manifest is resolved ONCE, before the arg_suffix branch, so the
+            -- multi-stage override below can inspect mf.ms without a second lookup.
+            local mf = item.tool.manifest
             local arg_suffix
             if item.tool.is_mcp then
                 arg_suffix = " — args: bare to list sub-commands, then mcp_<server>_<tool>:<json>"
             else
                 -- [ARG-FMT] Format is declared by the tool itself in its manifest. No fallback:
                 -- an undeclared format means no signature line, never a guessed 'raw'.
-                local mf = item.tool.manifest
                 local fmt = (mf and type(mf.args_format) == 'string') and mf.args_format or nil
                 if fmt and fmt ~= 'none' then arg_suffix = " — args: " .. fmt end
+                -- [MS-SHORTFORM] For multi-stage tools whose payload is taken from the FIRST LINE
+                -- (patch / create_file) the manifest's own args_format ends with an instruction to
+                -- paste the ENTIRE payload. That is literally the last thing the model reads before
+                -- emitting the command, so it copies it and burns thousands of tokens on a body the
+                -- worker regenerates anyway. The override must WIN over args_format.
+                if is_ms and mf and mf.ms and mf.ms.target == "first_line" then
+                    arg_suffix = " — args: SHORT FORM REQUIRED: " .. item.name .. ":<path> — PATH ONLY, NO payload. An isolated worker episode generates the content. Never paste file content or SEARCH/REPLACE blocks here."
+                end
             end
             table.insert(doc, string.format("- `%s`%s%s: %s", item.name, ms_tag, mcp_tag, item.tool.desc or "") .. (arg_suffix or ""))
         end
+    end
+    -- [MS-LEGEND-GATE] Conditional append. Text is word-for-word identical to the former static
+    -- array version; only its placement changed, so it no longer leaks to non-MS agents.
+    if any_ms then
+        table.insert(doc, "")
+        table.insert(doc, "### MULTI-STAGE TOOLS")
+        table.insert(doc, "Tools tagged [MS] accept a SHORT-FORM declaration: tool_name:<path> with NO payload.")
+        table.insert(doc, "For patch and create_file the SHORT FORM IS THE REQUIRED FORM. Never paste file content or SEARCH/REPLACE blocks yourself — an isolated worker episode generates the payload. Pasting it burns your context and is regenerated anyway.")
+        table.insert(doc, "Declare the bare tool name to re-read its docs.")
     end
     table.insert(doc, "")
     table.insert(doc, "### SYSTEM ANNOTATIONS")

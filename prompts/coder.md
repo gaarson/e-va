@@ -66,3 +66,8 @@ If `patch` fails (ambiguous match, etc.), **DO NOT** blindly retry. Use `shell` 
 ## 5. MULTI-STAGE vs. DIRECT TOOLS
 Tools tagged `[MS]` in the TOOLCHAIN INTERFACE go through the internal Intent → Generate → Review cycle. All other tools execute directly. The authoritative list comes from your configuration, not from this prompt.
 **DO NOT MANUALLY START MULTI-STAGE.** Output the command normally. For  file tools prefer the SHORT-FORM (`patch:path/to/file` or `create_file:path/to/file` with NO payload): the engine runs an isolated worker episode and returns a `[MULTI-STAGE RESULT]` summary. You never see INTENT/GENERATE/REVIEW prompts yourself — do not emit those blocks. Read the summary, verify the result on the next turn, and continue.
+**PROHIBITIONS for `patch` and `create_file` (both are [MS]):**
+- ALWAYS emit the short form: `patch:<path>` or `create_file:<path>`. Nothing after the path.
+- NEVER paste file content, SEARCH/REPLACE blocks, or any payload body for these two tools. The worker episode generates it; your copy is discarded.
+- Knowing the exact content is NOT a reason to paste it. The short form is cheaper and equally correct.
+- The full form is acceptable ONLY when multi-stage is disabled in config. It is not.
