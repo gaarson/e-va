@@ -497,4 +497,309 @@ describe("Lazy Documentation & MCP Progressive Reveal", function()
             assert.is_true(dst._tools_first_call_seen.ARCHITECT.read_file)
         end)
     end)
+    -- ================================================================
+    -- SECTION 10: [MS-SHORTFORM] manifest override for first_line MS tools
+    -- ================================================================
+    describe("MS short-form manifest", function()
+        -- Stub mimicking tools/create_file.lua: a first_line MS tool whose manifest
+        -- args_format advertises the FULL content form.
+        local FULL_FORM_FMT = "raw: <path> on the first line, then the full file content verbatim"
+        local function register_stub()
+            registry.register("create_file", "Creates a new file", "usage...",
+                function() return { output = "" } end, "MS doc here",
+                { args_format = FULL_FORM_FMT, ms = { target = "first_line" } }, false)
+        end
+        -- Pull the single manifest line belonging to a tool.
+        local function manifest_line(manifest, tool_name)
+            for line in manifest:gmatch("[^\n]+") do
+                if line:find("`" .. tool_name .. "`", 1, true) then return line end
+            end
+            return nil
+        end
+        it("declares the short form for a first_line MS tool", function()
+            register_stub()
+            local manifest = registry.generate_tool_manifest({"*"}, { multi_stage_tools = {"create_file"} })
+            assert.is_not_nil(manifest:find("SHORT FORM REQUIRED", 1, true))
+            assert.is_not_nil(manifest:find("create_file:<path>", 1, true))
+            local line = manifest_line(manifest, "create_file")
+            assert.is_not_nil(line)
+            assert.is_not_nil(line:find("SHORT FORM REQUIRED", 1, true))
+        end)
+        it("does NOT advertise the full content form for an MS tool", function()
+            register_stub()
+            local manifest = registry.generate_tool_manifest({"*"}, { multi_stage_tools = {"create_file"} })
+            local line = manifest_line(manifest, "create_file")
+            assert.is_not_nil(line)
+            assert.is_nil(line:find("full file content verbatim", 1, true))
+        end)
+        it("still prints the full form for a NON-MS tool", function()
+            register_stub()
+            -- Empty agent_cfg => is_ms is false => the override must NOT fire.
+            local manifest = registry.generate_tool_manifest({"*"}, {})
+            local line = manifest_line(manifest, "create_file")
+            assert.is_not_nil(line)
+            assert.is_not_nil(line:find(FULL_FORM_FMT, 1, true))
+            assert.is_nil(line:find("SHORT FORM REQUIRED", 1, true))
+        end)
+        it("manifest carries the MULTI-STAGE TOOLS legend", function()
+            register_stub()
+            local manifest = registry.generate_tool_manifest({"*"}, { multi_stage_tools = {"create_file"} })
+            assert.is_not_nil(manifest:find("### MULTI-STAGE TOOLS", 1, true))
+            assert.is_not_nil(manifest:find("SHORT-FORM declaration", 1, true))
+        end)
+    end)
+    -- ================================================================
+    -- SECTION 11: [MS-LEGEND-GATE] legend renders ONLY for agents that have an MS tool
+    -- ================================================================
+    describe("MS legend gating", function()
+        local function register_plain()
+            registry.register("read_file", "Reads a file", "usage...",
+                function() return { output = "" } end, nil, nil, false)
+            registry.register("create_file", "Creates a file", "usage...",
+                function() return { output = "" } end, "MS doc here",
+                { args_format = "raw: <path>", ms = { target = "first_line" } }, false)
+        end
+        it("omits the legend when the agent has no multi-stage tool", function()
+            register_plain()
+            -- ARCHITECT-shaped config: allowed but NOT multi-stage.
+            local manifest = registry.generate_tool_manifest({"*"}, {})
+            assert.is_nil(manifest:find("### MULTI-STAGE TOOLS", 1, true))
+        end)
+        it("renders the legend when an MS tool is configured", function()
+            register_plain()
+            local manifest = registry.generate_tool_manifest({"*"}, { multi_stage_tools = {"create_file"} })
+            assert.is_not_nil(manifest:find("### MULTI-STAGE TOOLS", 1, true))
+            assert.is_not_nil(manifest:find("SHORT-FORM declaration", 1, true))
+        end)
+        it("keeps the legend text word-for-word after the move", function()
+            register_plain()
+            local manifest = registry.generate_tool_manifest({"*"}, { multi_stage_tools = {"create_file"} })
+            assert.is_not_nil(manifest:find("For patch and create_file the SHORT FORM IS THE REQUIRED FORM.", 1, true))
+            assert.is_not_nil(manifest:find("Declare the bare tool name to re-read its docs.", 1, true))
+        end)
+        after_each(function()
+            registry.clear_manifest_cache()
+        end)
+    end)
+    -- ================================================================
+    -- SECTION 12: [MS-OVERWRITE-GUARD] create_file refuses to clobber an existing file
+    -- ================================================================
+    describe("create_file overwrite guard", function()
+        local SCRATCH = "/tmp/e_va_overwrite_guard_scratch"
+        local real_create_file
+        -- The file-level mocks above supply ONLY trim(); the real tool needs the genuine utils.
+        -- Load it once against the real module, then restore the mock so every sibling block
+        -- keeps seeing exactly what it saw before this describe ran.
+        local function load_real_tool()
+            if real_create_file then return real_create_file end
+            local saved_preload = package.preload["utils"]
+            local saved_loaded = package.loaded["utils"]
+            package.preload["utils"] = nil
+            package.loaded["utils"] = nil
+            local ok, mod = pcall(require, "tools.create_file")
+            package.loaded["utils"] = saved_loaded
+            package.preload["utils"] = saved_preload
+            -- The module exports { register = register }; the handler is handed INWARD to
+            -- registry.register(name, desc, usage, handler, ...). Capture it via a fake registry.
+            if ok and type(mod) == "table" and type(mod.register) == "function" then
+                mod.register({ register = function(_name, _desc, _usage, handler)
+                    real_create_file = handler
+                end })
+            end
+            return real_create_file
+        end
+        local function write_scratch(rel, content)
+            local f = io.open(SCRATCH .. "/" .. rel, "w")
+            assert.is_not_nil(f)
+            f:write(content)
+            f:close()
+        end
+        local function read_scratch(rel)
+            local f = io.open(SCRATCH .. "/" .. rel, "r")
+            if not f then return nil end
+            local c = f:read("*a")
+            f:close()
+            return c
+        end
+        local function make_ctx(allow_overwrite)
+            return {
+                config = { PROJECT_ROOT = SCRATCH, ALLOW_EXISTING_FILE_OVERWRITE = allow_overwrite },
+                knowledge_base = {},
+                file_states = {},
+                add_file = function() end,
+            }
+        end
+        before_each(function()
+            os.execute("rm -rf " .. SCRATCH)
+            os.execute("mkdir -p " .. SCRATCH)
+        end)
+        after_each(function()
+            os.execute("rm -rf " .. SCRATCH)
+        end)
+        it("DENIES and leaves the file byte-identical when it already exists", function()
+            local exec = load_real_tool()
+            assert.is_not_nil(exec)
+            write_scratch("existing.lua", "ORIGINAL CONTENT\n")
+            local res = exec("existing.lua\nOVERWRITTEN BY WORKER\n", make_ctx(false), "CODER")
+            assert.equals("DENIED", res.signal)
+            assert.is_not_nil(res.output:find("already exists", 1, true))
+            assert.is_not_nil(res.output:find("patch:existing.lua", 1, true))
+            assert.equals("ORIGINAL CONTENT\n", read_scratch("existing.lua"))
+        end)
+        it("writes through when ALLOW_EXISTING_FILE_OVERWRITE is true", function()
+            local exec = load_real_tool()
+            assert.is_not_nil(exec)
+            write_scratch("existing.lua", "ORIGINAL CONTENT\n")
+            local res = exec("existing.lua\nNEW CONTENT\n", make_ctx(true), "CODER")
+            assert.equals("MUTATION_SUCCESS", res.signal)
+            -- The handler splits args on newlines and rejoins, so the trailing blank line is dropped.
+            assert.equals("NEW CONTENT", read_scratch("existing.lua"))
+        end)
+        it("still creates a brand-new file with the guard armed", function()
+            local exec = load_real_tool()
+            assert.is_not_nil(exec)
+            local res = exec("brand_new.lua\nreturn {}\n", make_ctx(false), "CODER")
+            assert.equals("MUTATION_SUCCESS", res.signal)
+            assert.equals("return {}", read_scratch("brand_new.lua"))
+        end)
+        -- [MS-OVERWRITE-GUARD/provenance] Regression lock. The MS review loop returns to
+        -- generate->execute with the SAME payload on a REVISE verdict, so a guard that keys purely
+        -- on "file exists" DENIES the second iteration of a file its own predecessor just created.
+        -- A file this session CREATED is our artifact and must stay writable.
+        it("rewrites a file this session created (REVISE loop)", function()
+            local exec = load_real_tool()
+            assert.is_not_nil(exec)
+            local ctx = make_ctx(false)
+            local first = exec("revise.lua\nreturn 1\n", ctx, "CODER")
+            assert.equals("MUTATION_SUCCESS", first.signal)
+            -- Second iteration: same tool, same path, same ctx => file_states says CREATED.
+            local second = exec("revise.lua\nreturn 2\n", ctx, "CODER")
+            assert.equals("MUTATION_SUCCESS", second.signal)
+            assert.equals("return 2", read_scratch("revise.lua"))
+        end)
+        it("does NOT treat a merely-READ file as ours", function()
+            local exec = load_real_tool()
+            assert.is_not_nil(exec)
+            write_scratch("tracked.lua", "TRACKED\n")
+            local ctx = make_ctx(false)
+            ctx.file_states["tracked.lua"] = "READ"
+            local res = exec("tracked.lua\nCLOBBERED\n", ctx, "CODER")
+            assert.equals("DENIED", res.signal)
+            assert.equals("TRACKED\n", read_scratch("tracked.lua"))
+        end)
+    end)
+    -- ================================================================
+    -- SECTION 13: [MS-DENIAL-VISIBLE] a security denial MUST score as failure
+    -- ================================================================
+    -- Both file tools answer a refusal with signal='DENIED' and output starting '[SECURITY DENY]'.
+    -- multi_stage_executor/result_ingest.lua detect_failure only tests FAILURE/ERROR, so the tool's
+    -- OWN classify hook is the only place that can catch it. Without the check the MS lane reported
+    -- a REFUSED write as a successful creation and the agent proceeded on a false belief.
+    -- These specs exercise the REAL manifest functions, never a copy.
+    describe("MS lane classifies a security denial as failure", function()
+        local real_manifests
+        -- The file-level mocks above supply ONLY trim(); the real tools need the genuine utils.
+        -- Load both modules against the real implementation once, then restore the mock so every
+        -- sibling block keeps seeing exactly what it saw before this describe ran.
+        local function load_real_manifests()
+            if real_manifests then return real_manifests end
+            local saved_preload = package.preload["utils"]
+            local saved_loaded = package.loaded["utils"]
+            package.preload["utils"] = nil
+            package.loaded["utils"] = nil
+            local mods = {}
+            for _, name in ipairs({ "tools.create_file", "tools.patch" }) do
+                package.loaded[name] = nil
+                local ok, mod = pcall(require, name)
+                mods[name] = ok and mod or nil
+            end
+            package.loaded["utils"] = saved_loaded
+            package.preload["utils"] = saved_preload
+            -- Each module exports { register = register }; the manifest is handed INWARD as the 6th
+            -- positional argument of registry.register(name, desc, usage, handler, ms_doc, manifest).
+            real_manifests = {}
+            for _, name in ipairs({ "tools.create_file", "tools.patch" }) do
+                local mod = mods[name]
+                if mod and type(mod.register) == "function" then
+                    local short = name:match("tools%.(.+)$")
+                    mod.register({ register = function(_n, _d, _u, _h, _ms, manifest)
+                        real_manifests[short] = manifest
+                    end })
+                end
+            end
+            return real_manifests
+        end
+        local OVERWRITE_DENY = "[SECURITY DENY]: 'x.lua' already exists. create_file refuses to overwrite. Use patch:x.lua to modify it, or read_file first to inspect it."
+        local JAIL_DENY = "\n[SECURITY DENY]: path '../x.lua' escapes PROJECT_ROOT."
+        local SUCCESS = "\n[SUCCESS]: Created file x.lua (12 bytes)."
+        before_each(function()
+            load_real_manifests()
+            assert.is_not_nil(real_manifests.create_file)
+            assert.is_not_nil(real_manifests.patch)
+        end)
+        after_each(function()
+            -- Do not leak the real tools into sibling blocks.
+            registry.tools["create_file"] = nil
+            registry.tools["patch"] = nil
+            registry.clear_manifest_cache()
+            -- busted runs every test file in ONE process, and patcher/__tests__/test_patcher.lua
+            -- requires tools.patch itself. Drop the module cache entries this block populated so a
+            -- later file re-resolves them under whatever preloads IT installed, rather than inheriting
+            -- the real utils captured here. real_manifests stays valid: classify closes over nothing.
+            package.loaded["tools.create_file"] = nil
+            package.loaded["tools.patch"] = nil
+        end)
+        it("(a) create_file: an overwrite refusal is a FAILURE", function()
+            local ok, verdict, err = pcall(real_manifests.create_file.classify,
+                { output = OVERWRITE_DENY, signal = "DENIED" })
+            assert.is_true(ok)
+            assert.is_false(verdict)
+            assert.is_not_nil(err:find("Security denial", 1, true))
+        end)
+        it("(b) create_file: a path-jail refusal is a FAILURE", function()
+            local ok, verdict = pcall(real_manifests.create_file.classify,
+                { output = JAIL_DENY, signal = "DENIED" })
+            assert.is_true(ok)
+            assert.is_false(verdict)
+        end)
+        it("(b) patch: a path-jail refusal is a FAILURE", function()
+            local ok, verdict = pcall(real_manifests.patch.classify,
+                { output = JAIL_DENY, signal = "DENIED" })
+            assert.is_true(ok)
+            assert.is_false(verdict)
+        end)
+        it("(c) NEGATIVE CONTROL: an ordinary success still classifies as success", function()
+            local ok_c, verdict_c = pcall(real_manifests.create_file.classify,
+                { output = SUCCESS, signal = "MUTATION_SUCCESS" })
+            assert.is_true(ok_c)
+            assert.is_true(verdict_c)
+            local ok_p, verdict_p = pcall(real_manifests.patch.classify,
+                { output = "\n[SUCCESS]: Applied 1 patch block(s) to a.lua.", signal = "MUTATION_SUCCESS" })
+            assert.is_true(ok_p)
+            assert.is_true(verdict_p)
+        end)
+        it("(c) NEGATIVE CONTROL: pre-existing failure branches still fire", function()
+            local ok, verdict = pcall(real_manifests.patch.classify,
+                { output = "\n[PATCH FAILED]: no match", signal = "FAILURE" })
+            assert.is_true(ok)
+            assert.is_false(verdict)
+        end)
+        it("(d) end-to-end: registry.classify_result sees the denial", function()
+            -- classify_result is what result_ingest.detect_failure actually calls.
+            registry.register("create_file", "Creates a file", "usage...",
+                function() return { output = "" } end, nil, real_manifests.create_file, false)
+            local ok, verdict = pcall(registry.classify_result, "create_file",
+                { output = OVERWRITE_DENY, signal = "DENIED" })
+            assert.is_true(ok)
+            assert.is_false(verdict)
+        end)
+        it("(d) end-to-end: classify_result still passes an ordinary success", function()
+            registry.register("create_file", "Creates a file", "usage...",
+                function() return { output = "" } end, nil, real_manifests.create_file, false)
+            local ok, verdict = pcall(registry.classify_result, "create_file",
+                { output = SUCCESS, signal = "MUTATION_SUCCESS" })
+            assert.is_true(ok)
+            assert.is_true(verdict)
+        end)
+    end)
 end)
