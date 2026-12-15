@@ -1,4 +1,5 @@
 local M = {}
+local utils = require("utils")
 -- ============================================================================
 -- [MSV2:runner-v2] POST-LOOP FINALIZE (extracted verbatim from run_multi_stage_loop)
 -- ep carries: step, abort_reason, label, deps, agent_cfg, saved_max_tokens,
@@ -37,15 +38,25 @@ function M.finalize(ep)
         elseif multi_exec.get_crystallized and (ep.episode_active or step.unfinished) then -- [MSV5:episode-active]
             result_summary = multi_exec:get_crystallized()
         else
-            result_summary = tostring(step.result or "")
+            -- [MSV11:final-result] Prefer the LATEST single execution result over the accumulated
+            -- blob. step.result carries get_accumulated_result(), which joins every iteration
+            -- (including failed ones) with '--- ITERATION BOUNDARY ---'. On the SUCCESS path that
+            -- leaks broken intermediate diffs into the main agent's context even when the final
+            -- file is valid. The error branch below deliberately keeps the full history.
+            result_summary = tostring((multi_exec.get_final_result and multi_exec:get_final_result()) or step.result or "")
         end
         -- [MSV5:intent-echo] preserve the agent's own rationale for this operation
         local intent_line = ep.intent_params and ep.intent_params.reasoning_excerpt
         if intent_line and intent_line ~= "" then
             result_summary = "Agent intent: " .. intent_line .. "\n" .. result_summary
         end
+        -- [DIFF-AWARE-TRUNCATE] This cap used to head-slice the result at 6000 chars, which cut
+        -- the unified diff mid-hunk and printed '[TRUNCATED - full transcript on disk]'. From such
+        -- a cut the reader cannot tell "the diff is simply large" from "the patch only partly
+        -- applied", so the diff is now preserved byte-intact and the budget is spent on the
+        -- surrounding prose instead.
         if #result_summary > 6000 then
-            result_summary = result_summary:sub(1, 6000) .. '\n...[TRUNCATED - full transcript on disk]'
+            result_summary = utils.preserve_diff_truncate(result_summary, 6000)
         end
         -- [MSV5:cb-per-tool] record failures per tool; reset only the tool that really succeeded
         if ctx.record_ms_outcome then
@@ -105,7 +116,10 @@ function M.finalize(ep)
         local applied = multi_exec.execution_results and #multi_exec.execution_results or 0
         if applied > 0 and multi_exec.get_accumulated_result then
           local acc = multi_exec:get_accumulated_result()
-          if #acc > 2000 then acc = acc:sub(1, 2000) .. "\n...[truncated]" end
+          -- [DIFF-AWARE-TRUNCATE] Same rule as the success path: never cut a diff in half. The
+          -- error path still shows the FULL history of prior executions, it just protects any
+          -- diff sections inside it from being sliced mid-hunk.
+          if #acc > 2000 then acc = utils.preserve_diff_truncate(acc, 2000) end
           err_summary = err_summary .. string.format(
             "\nWARNING: %d execution(s) already ran before the failure. Disk/external state MAY be partially changed. Verify before retrying.\n%s",
             applied, acc)

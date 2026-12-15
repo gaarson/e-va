@@ -159,5 +159,13 @@ function M.get_accumulated_result(host)
     end
     return table.concat(self.execution_results, '\n\n--- ITERATION BOUNDARY ---\n\n')
 end
-
+-- [MSV11:final-result] Latest attempt ONLY. get_accumulated_result concatenates every
+-- iteration (including failed ones) separated by '--- ITERATION BOUNDARY ---', which is what
+-- the error/warning path in agent/finalize.lua needs. On the SUCCESS path that blob leaks
+-- broken intermediate diffs into the main agent's context even when the final file is valid,
+-- so the success path uses this instead. get_accumulated_result stays untouched on purpose.
+function M.get_final_result(host)
+    local self = host -- local alias keeps the extracted body byte-identical
+    return self.last_result or ''
+end
 return M

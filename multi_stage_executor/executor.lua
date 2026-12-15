@@ -226,7 +226,13 @@ end
 function M:get_accumulated_result()
     return result_ingest.get_accumulated_result(self)
 end
-
+-- [MSV11:final-result] Latest attempt ONLY, for the SUCCESS path. get_accumulated_result
+-- concatenates every iteration (including failed ones) separated by '--- ITERATION BOUNDARY ---';
+-- that full history is what the error/warning path needs, but the success path must not leak
+-- broken intermediate diffs into the main agent's context.
+function M:get_final_result()
+    return result_ingest.get_final_result(self)
+end
 -- [MSV2:usage-accounting] runner reports real token usage when server provides it
 function M:account_usage(prompt_tokens, completion_tokens, cached_tokens)
     return state_machine.account_usage(self, prompt_tokens, completion_tokens, cached_tokens)
