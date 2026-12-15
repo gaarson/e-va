@@ -1,4 +1,5 @@
 local socket = require("socket")
+local utils = require("utils")
 local M = {}
 -- ============================================================================
 -- [MSV2:runner-v2] EXECUTE STAGE (extracted verbatim from run_multi_stage_loop)
@@ -97,8 +98,12 @@ function M.run_execute_step(ep)
                 do
                     local lim = ctx.config and ctx.config.LIMITS
                     local max_chars = math.floor(((lim and lim.MCP_MAX_OUTPUT_TOKENS) or 4000) * ((lim and lim.CHARS_PER_TOKEN) or 3.5))
+                    -- [DIFF-AWARE-TRUNCATE] An observation may embed a unified diff. Head-slicing
+                    -- cut the hunk mid-line, so the reader could not tell "the diff is simply large"
+                    -- from "the patch only partly applied". Preserve the diff byte-intact and spend
+                    -- the budget on the surrounding prose instead.
                     if #observation > max_chars then
-                        observation = observation:sub(1, max_chars) .. "\n...[OBSERVATION TRUNCATED]"
+                        observation = utils.preserve_diff_truncate(observation, max_chars)
                     end
                 end
                 if ores.images and #ores.images > 0 then

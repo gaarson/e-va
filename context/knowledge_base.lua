@@ -50,9 +50,14 @@ end
 function M.add_tool_output(ctx, tool_name, output)
     ctx.recent_tool_outputs = ctx.recent_tool_outputs or {}
     local cap = limits.tool_output_cap(ctx)
-    -- Truncate individual output if too large
+    -- [DIFF-AWARE-TRUNCATE] This ring buffer stores raw tool results, and a patch result IS a
+    -- unified diff. Head-slicing it cut the hunk mid-line, so the reader could not tell "the diff
+    -- is simply large" from "the patch only partly applied". Require utils.strings directly rather
+    -- than the utils aggregate: this module sits in the context layer and pulling the whole
+    -- aggregate in here risks a load-order cycle for no benefit.
+    local strings = require("utils.strings")
     if #output > cap then
-        output = output:sub(1, cap) .. "\n... [truncated]"
+        output = strings.preserve_diff_truncate(output, cap)
     end
     table.insert(ctx.recent_tool_outputs, { tool = tool_name, output = output, ts = os.time() })
     -- Keep last 20 outputs max

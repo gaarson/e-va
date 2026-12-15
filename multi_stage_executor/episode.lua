@@ -164,8 +164,11 @@ end
 -- Deterministic crystallization: knowledge, not raw dump.
 function M.get_crystallized(host)
     local self = host -- local alias keeps the extracted body byte-identical
+    -- [DIFF-AWARE-TRUNCATE] last_result carries the tool's unified diff. Head-slicing it cut the
+    -- hunk mid-line, so the reader could not tell "the diff is large" from "the patch only partly
+    -- applied". The diff is now preserved byte-intact and the budget is spent on surrounding prose.
     local last = self.last_result or ""
-    if #last > 4000 then last = last:sub(1, 4000) .. "\n...[truncated]" end
+    if #last > 4000 then last = utils.preserve_diff_truncate(last, 4000) end
     local fails = 0
     for _, c in pairs(self.tool_failures or {}) do fails = fails + c end
     local parts = {
@@ -175,7 +178,8 @@ function M.get_crystallized(host)
     }
     if #self.observations > 0 then
         local obs = self.observations[#self.observations]
-        if #obs > 2000 then obs = obs:sub(1, 2000) .. "...[truncated]" end
+        -- [DIFF-AWARE-TRUNCATE] mutation observations may embed a diff; keep it whole.
+        if #obs > 2000 then obs = utils.preserve_diff_truncate(obs, 2000) end
         table.insert(parts, "key_observation:\n" .. obs)
     end
     -- [MSV4:artifacts] report files changed during this episode

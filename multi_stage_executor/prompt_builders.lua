@@ -1,3 +1,4 @@
+local utils = require("utils")
 local registry = require("tool_registry")
 local parsers = require("multi_stage_executor.parsers")
 local prompts = require("multi_stage_executor.prompts")
@@ -105,7 +106,11 @@ end
 function M.build_next_action_prompt(host)
     local self = host -- local alias keeps the extracted body byte-identical
     local obs = self.observations[#self.observations] or self.last_result or ""
-    if #obs > 6000 then obs = obs:sub(1, 6000) .. "\n...[truncated]" end
+    -- [DIFF-AWARE-TRUNCATE] Observations and last_result may carry a unified diff. Head-slicing at
+    -- 6000 chars cut the hunk mid-line, so the reader could not distinguish "the diff is large"
+    -- from "the patch only partly applied". The diff is preserved byte-intact; the budget is spent
+    -- on the surrounding prose instead.
+    if #obs > 6000 then obs = utils.preserve_diff_truncate(obs, 6000) end
     local max_steps = (self.readonly_profile.policy and self.readonly_profile.policy.max_steps) or 1
     -- [MSV3:multi-tool] allow switching among read-only siblings of the same MCP server
     local tools_block, format_rule
