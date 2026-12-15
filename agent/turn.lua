@@ -118,7 +118,14 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
                     ui.printer.line(string.format('[INTERRUPT] Turn %d | Agent: %s', turn, agent_name))
                     response_data = nil
                 elseif cmd.action == 'HELP' then
-                    io.write(command_parser.HELP_TEXT)
+                    -- [CUSTOM COMMANDS] Lists user-defined commands too. Defensive: some specs
+                    -- stub ui.command_parser with only { parse, HELP_TEXT }, so get_help_text()
+                    -- may be absent. It returns HELP_TEXT byte-for-byte when nothing is registered.
+                    if type(command_parser.get_help_text) == 'function' then
+                        io.write(command_parser.get_help_text())
+                    else
+                        io.write(command_parser.HELP_TEXT)
+                    end
                     response_data = nil
                 elseif cmd.action == 'ABORT' then
                     os.exit(0)

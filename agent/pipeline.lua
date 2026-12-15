@@ -26,6 +26,37 @@ function M.classify_input(user_input, config)
     end
     return command_parser.parse(user_input, config)
 end
+--- [CUSTOM COMMANDS] Executes a user-defined slash command coming from
+--- .e-va-conf/custom_commands.lua (see command_registry.lua).
+-- HARD GUARANTEE: this never raises and never calls os.exit. A misbehaving handler
+-- only prints its error, so the caller simply returns to the input loop.
+-- Shared by BOTH the interactive and the pipe-mode pause branches so the two stay symmetric.
+-- @param cmd table classification result with action == "CUSTOM_COMMAND"
+-- @param ctx ContextFlow instance
+-- @param config table effective config
+function M.run_custom_command(cmd, ctx, config)
+    local ok, err = pcall(function()
+        local rok, registry = pcall(require, "command_registry")
+        if not rok or type(registry) ~= "table" or type(registry.execute) ~= "function" then
+            ui.print_error("Custom command registry is unavailable.")
+            return
+        end
+        local result = registry.execute(cmd.name, cmd.args, ctx, config)
+        if type(result) ~= "table" then
+            result = { ok = true, output = tostring(result or "") }
+        end
+        local output = tostring(result.output or "")
+        local failed = (result.ok == false) or (result.signal == "FAILURE") or (result.signal == "ERROR")
+        if failed then
+            ui.print_error(output ~= "" and output or ("Custom command " .. tostring(cmd.name) .. " failed."))
+        elseif output ~= "" then
+            ui.printer.line(output)
+        end
+    end)
+    if not ok then
+        ui.print_error("Custom command failed: " .. tostring(err))
+    end
+end
 --- Executes the pipeline: iterates through stages, handles interactive/parallel/sequential modes,
 --- handoff logic, and loop-back mechanism.
 -- @param ctx: ContextFlow instance
@@ -142,6 +173,10 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                         -- Empty input, just continue the loop
                     elseif cmd.action == "ERROR" then
                         ui.print_error(cmd.message)
+                    elseif cmd.action == "CUSTOM_COMMAND" then
+                        -- [CUSTOM COMMANDS] User-defined /slash command. Safe by construction:
+                        -- run_custom_command() swallows every error and never exits the process.
+                        M.run_custom_command(cmd, ctx, config)
                     elseif cmd.action == "MESSAGE" and strings.trim(user_input) ~= "" then
                         local hist_before = #(ctx.history[target_agent] or {})
                         ctx:add_message(target_agent, "user", user_input)
@@ -275,6 +310,10 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                         -- Empty input: just continue waiting
                     elseif cmd.action == "ERROR" then
                         ui.print_error(cmd.message)
+                    elseif cmd.action == "CUSTOM_COMMAND" then
+                        -- [CUSTOM COMMANDS] Symmetric with the interactive branch: same helper,
+                        -- same guarantees (no raise, no os.exit), then back to the pause loop.
+                        M.run_custom_command(cmd, ctx, config)
                     elseif cmd.action == "MESSAGE" and strings.trim(user_input) ~= "" then
                         -- Send message to agent, trigger new autonomous round
                         ctx:add_message(target_agent, "user", user_input)
