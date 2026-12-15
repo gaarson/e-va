@@ -165,7 +165,9 @@ local function register(registry)
             else return { output = "\n[ERROR] File not found on disk: " .. rel_path } end
         end
 
-        local ok, new_content, changes_or_err, diff_str = patcher.apply_patch(ctx.knowledge_base[rel_path], patch_body)
+        -- [MSV12:diff-path] rel_path is already resolved here; forwarding it makes the
+        -- reviewer-facing diff identify the file it belongs to.
+        local ok, new_content, changes_or_err, diff_str = patcher.apply_patch(ctx.knowledge_base[rel_path], patch_body, rel_path)
         if ok then
             if ctx.config.CREATE_BACKUPS ~= false then
                 utils.copy_file(full_path, full_path .. ".bak")

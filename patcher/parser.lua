@@ -2,10 +2,22 @@ local patcher_core = require("patcher_core")
 local diff = require("patcher.diff")
 local matcher = require("patcher.matcher")
 local M = {}
-function M.apply_patch(original_content, llm_response)
+function M.apply_patch(original_content, llm_response, filename)
+    -- [MSV12:diff-path] Optional trailing parameter. When a caller knows the real
+    -- path it forwards it so the diff headers read '--- <path>' instead of the
+    -- anonymous '--- file'. Absent it, behaviour is exactly as before.
     if not original_content then return false, "No content provided" end
     local start_time = os.clock()
     local TIMEOUT_SECONDS = 5
+    -- [MSV12:crlf] Measure the DOMINANT line ending BEFORE normalizing. Previously every patch
+    -- rewrote a Windows-authored file wholesale: normalization flattened all CRLF to bare LF and
+    -- nothing restored them, so a single-line edit produced a massive spurious VCS diff. A file
+    -- counts as CRLF only when CRLF pairs are the majority of its newlines, so a file with zero
+    -- CRLF pairs gets preserve_crlf = false and LF-only files are completely unaffected.
+    local crlf_pairs = select(2, original_content:gsub("\r\n", ""))
+    local lf_total = select(2, original_content:gsub("\n", ""))
+    local preserve_crlf = (crlf_pairs > 0) and (crlf_pairs * 2 >= lf_total)
+    -- Normalization stays as-is: all matching, block parsing and diffing remain LF-based.
     local content = original_content:gsub("\r\n", "\n"):gsub("\r", "\n")
     -- [MSV11:trailing-nl] diff.to_lines drops the final empty element, so the trailing
     -- newline must be captured here and re-appended on success, otherwise every patch
@@ -175,8 +187,16 @@ function M.apply_patch(original_content, llm_response)
                 changes_count, #blocks, #errors)
     end
     if changes_count > 0 then
-        local diff_str = diff.generate_unified_diff(original_lines, file_lines)
-        return true, table.concat(file_lines, "\n") .. (had_trailing_nl and "\n" or ""), changes_count, diff_str
+        local diff_str = diff.generate_unified_diff(original_lines, file_lines, filename)
+        -- [MSV12:crlf] Restore the original dominant ending on the way out. Safe because
+        -- 'content' was fully normalized above, so no stray \r exists in file_lines and this
+        -- gsub cannot double up into \r\r\n. The diff is computed from normalized lines on both
+        -- sides, so it stays internally consistent and needs no adjustment.
+        local out = table.concat(file_lines, "\n") .. (had_trailing_nl and "\n" or "")
+        if preserve_crlf then
+            out = out:gsub("\n", "\r\n")
+        end
+        return true, out, changes_count, diff_str
     else
         return false, "No valid SEARCH/REPLACE blocks found. Ensure format:\n<<<<<<< SEARCH\n...\n=======\n...\n>>>>>>> REPLACE"
     end
