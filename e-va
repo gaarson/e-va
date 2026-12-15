@@ -104,8 +104,19 @@ fi
 
 LUA_VERSION=$(lua -v 2>&1 | awk '{print $2}' | cut -d. -f1,2)
 
-export LUA_PATH="$PROJECT_ROOT/.e-va-conf/?.lua;$AGENT_HOME/?.lua;$AGENT_HOME/?/init.lua;$AGENT_HOME/lua_modules/share/lua/${LUA_VERSION}/?.lua;$AGENT_HOME/lua_modules/share/lua/${LUA_VERSION}/?/init.lua;;"
-export LUA_CPATH="$AGENT_HOME/?.so;$AGENT_HOME/lua_modules/lib/lua/${LUA_VERSION}/?.so;;"
+# [AUDIT A4] Canonical LUA_PATH/LUA_CPATH generator. The runtime and the test harness
+# now build their search paths from ONE script (scripts/luapath.sh), so the two lists
+# cannot drift apart again. 'runtime' mode keeps $PROJECT_ROOT/.e-va-conf/?.lua FIRST,
+# preserving today's precedence exactly; the only addition is the protocol/ entries.
+_LUAPATH_SH="$AGENT_HOME/scripts/luapath.sh"
+if [ ! -f "$_LUAPATH_SH" ]; then _LUAPATH_SH="$PROJECT_ROOT/scripts/luapath.sh"; fi
+if [ ! -f "$_LUAPATH_SH" ]; then
+    echo "[FATAL] scripts/luapath.sh not found under AGENT_HOME or PROJECT_ROOT." >&2
+    exit 1
+fi
+. "$_LUAPATH_SH"
+luapath_export runtime "$PROJECT_ROOT" "$AGENT_HOME" "$LUA_VERSION"
+unset _LUAPATH_SH
 # --- TTY Detection & Auto-Mode Hint ---
 if [ -t 0 ] && [ $# -eq 0 ]; then
     echo "No arguments provided. Starting interactive TUI mode..."
