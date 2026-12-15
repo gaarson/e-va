@@ -2,6 +2,8 @@ local utils = require("utils")
 local registry = require("tool_registry")
 local parsers = require("multi_stage_executor.parsers")
 local prompts = require("multi_stage_executor.prompts")
+-- [MS-REVIEW-VISIBILITY] Safe: logger.lua requires only io and os, so there is no import cycle.
+local logger = require("logger")
 
 -- ============================================================================
 -- [MSV2:prompt-extract] Prompt composition, extracted verbatim from
@@ -76,6 +78,25 @@ function M.build_generate_user_message(host)
     })
 end
 
+-- [MS-REVIEW-VISIBILITY] Under --debug, print the exact artifact the reviewer is about
+-- to judge. build_review_prompt is the SINGLE funnel for every review prompt (reached
+-- from result_ingest.feed_execution_result and executor:build_review_prompt) and it
+-- applies NO truncation, so what is dumped here is byte-identical to what the reviewer
+-- model receives in {execution_output}: '--- UNIFIED DIFF ---' for patch, '--- FILE
+-- CONTENT ---' for create_file. Dumping here rather than in the tools avoids duplicating
+-- artifact-extraction logic in two places.
+-- Guarded by type checks because several specs swap in a partial logger stub.
+local function dump_review_artifact(host, tool_name)
+    if type(logger) ~= "table" then return end
+    if type(logger.is_debug) ~= "function" or type(logger.debug_dump) ~= "function" then return end
+    local ok_flag, is_dbg = pcall(logger.is_debug)
+    if not ok_flag or not is_dbg then return end
+    if not is_dbg then return end
+    local body = tostring(host.last_result or "<no execution result>")
+    local title = string.format("REVIEW INPUT [%s] file=%s iteration=%s",
+        tostring(tool_name or "?"), tostring(host.file_path or "<none>"), tostring(host.iteration or "?"))
+    pcall(logger.debug_dump, title, body)
+end
 function M.build_review_prompt(host)
     local self = host -- local alias keeps the extracted body byte-identical
     local tool_name = self.intent and self.intent.TOOL or ""
@@ -94,13 +115,14 @@ function M.build_review_prompt(host)
         checks_block = "\n\n" .. tool_checks
     end
 
-    return parsers.render(self.prompts.review, {
+    local rendered = parsers.render(self.prompts.review, {
         intent_text      = self.intent_raw or "",
         payload_text     = self.payload or "",
         execution_output = self.last_result or "",
         tool_specific_checks = checks_block,
     })
-
+    dump_review_artifact(self, tool_name)
+    return rendered
 end
 
 function M.build_next_action_prompt(host)
