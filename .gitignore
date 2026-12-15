@@ -7,8 +7,9 @@ luacov.stats.out
 .env
 sandbox-workspace/test_*.txt
 sandbox-workspace/test_*.png
-docs
-
+# AUDIT A7: documentation is version-controlled; ignore only generated artifacts.
+docs/generated/
+docs/coverage/
 *.so
 
 # Ad-hoc PTY/debug probes (not part of the project)
