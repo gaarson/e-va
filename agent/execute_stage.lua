@@ -1,5 +1,6 @@
 local socket = require("socket")
 local utils = require("utils")
+local markers = require("protocol.markers") -- [AUDIT A1]
 local M = {}
 -- ============================================================================
 -- [MSV2:runner-v2] EXECUTE STAGE (extracted verbatim from run_multi_stage_loop)
@@ -80,7 +81,7 @@ function M.run_execute_step(ep)
     if type(exec_result) == "table" then
       local _sig = tostring(exec_result.signal or "")
       local _out = tostring(exec_result.output or "")
-      if _sig == "DENIED" or _out:find("[SECURITY DENY]", 1, true) or _out:find("Command execution DENIED", 1, true) then
+      if _sig == "DENIED" or markers.find(_out, "SECURITY_DENY") or _out:find("Command execution DENIED", 1, true) then -- [AUDIT A1]
         exec_denied = true
         ep.last_exec_ok = false
       end

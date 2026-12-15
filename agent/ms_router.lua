@@ -2,6 +2,7 @@
 -- Declarative multi-stage routing. Tool-specific knowledge lives in PROFILES
 -- (or in tool.manifest.ms, which takes precedence). turn.lua stays generic.
 local utils = require("utils")
+local markers = require("protocol.markers") -- [AUDIT A1]
 local logger = require("logger")
 local command_executor = require("command_executor")
 local tool_registry = require("tool_registry")
@@ -80,15 +81,11 @@ local function resolve_profile(tool_name)
     }
 end
 -- Tool outputs and engine injections are stored as role="user" but are NOT the task.
-local NOISE_PREFIXES = {
-  "[SYSTEM", "[TOOL_DOCS", "[OUTPUT]", "[SHELL", "[SEARCH", "[FILE", "[TOOL",
-  "[MCP", "[MULTI-STAGE", "[RESULT]", "[ERROR]", "[SECURITY", "<dynamic_context>",
-  "[HANDOFF", "[CONTEXT SUMMARY", "[SUMMARY",
-  -- [MSV3:noise-prefixes] engine/tool outputs that must never become task context
-  "[SUCCESS", "[PATCH FAILED", "[DISK ERROR", "[FATAL", "[USER REPLY",
-  "[VISUAL", "[NEXT ACTION", "[WORKER", "<worker_context", "<observation",
-  "[MCP OUTPUT", "[END_",
-}
+-- [AUDIT A1] The list now lives in protocol/markers.lua (M.NOISE_PREFIXES) so the router
+-- no longer owns a private copy that can drift from the rest of the protocol vocabulary.
+-- is_real_user_message() below STILL compares with head:sub(1, #p) == p -- deliberately
+-- NOT switched to markers.match_head(); this refactor must not change runtime behaviour.
+local NOISE_PREFIXES = markers.NOISE_PREFIXES
 local function is_real_user_message(content)
   if not content or utils.trim(content) == "" then return false end
   local head = utils.trim(content)

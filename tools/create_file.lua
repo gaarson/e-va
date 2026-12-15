@@ -1,4 +1,8 @@
 local utils = require("utils")
+local markers = require("protocol.markers") -- [AUDIT A1]
+-- [AUDIT A1] Emitted protocol markers are assembled from the shared constant so the
+-- rendered text stays byte-identical while the literal exists in exactly one place.
+local SD = markers.MARKERS.SECURITY_DENY
 -- [MSV6:shell-quote] Same helper tools/mcp_client.lua uses for mkdir/find. Hand-rolled
 -- single-quoting is NOT safe: the path jail rejects a leading '/' and '..' segments but lets a
 -- bare quote through, so "foo'; rm -rf ~ ;'.lua" breaks out of the quoted shell string.
@@ -22,10 +26,10 @@ classify = function(result)
         -- signal='DENIED' and output starting '[SECURITY DENY]'. result_ingest.detect_failure only
         -- tests FAILURE/ERROR, so without this the multi-stage lane scored a REFUSED write as a
         -- successful file creation and the agent proceeded on a false belief.
-        if output:find("[SECURITY DENY]", 1, true) then return false, 'Security denial - file not written' end
+        if markers.find(output, "SECURITY_DENY") then return false, 'Security denial - file not written' end -- [AUDIT A1]
         if output:find("[DISK ERROR]", 1, true) then return false, 'Disk error during file creation' end
-        if output:find("[MCP EXECUTION ERROR]", 1, true) then return false, 'MCP execution error' end
-        if output:find("[ERROR]", 1, true) then return false, 'File creation error' end
+        if markers.find(output, "MCP_EXECUTION_ERROR") then return false, 'MCP execution error' end -- [AUDIT A1]
+        if markers.find(output, "ERROR") then return false, 'File creation error' end -- [AUDIT A1]
         return true, nil
     end,
     generate_hint = [[
@@ -102,11 +106,11 @@ local function register(registry)
                 rel_path, full_path = path, path
             else
                 if path:match("^/") then
-                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                    return { output = "\n" .. SD .. ": path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" } -- [AUDIT A1]
                 end
                 rel_path = utils.normalize_path(root, path)
                 if rel_path:match("^%.%.") or rel_path:find("/%.%.") then
-                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                    return { output = "\n" .. SD .. ": path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" } -- [AUDIT A1]
                 end
                 full_path = root .. "/" .. rel_path
             end
@@ -123,7 +127,7 @@ local function register(registry)
         local created_here = ctx.file_states and ctx.file_states[rel_path] == "CREATED"
         if utils.file_exists(full_path) and not created_here and not (ctx.config.ALLOW_EXISTING_FILE_OVERWRITE == true) then
             return {
-                output = "[SECURITY DENY]: '" .. rel_path .. "' already exists. create_file refuses to overwrite. Use patch:" .. rel_path .. " to modify it, or read_file first to inspect it.",
+                output = SD .. ": '" .. rel_path .. "' already exists. create_file refuses to overwrite. Use patch:" .. rel_path .. " to modify it, or read_file first to inspect it.",
                 signal = "DENIED",
             }
         end

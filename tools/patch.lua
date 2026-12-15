@@ -1,5 +1,9 @@
 local utils = require("utils")
 local patcher = require("patcher")
+local markers = require("protocol.markers") -- [AUDIT A1]
+-- [AUDIT A1] Emitted protocol markers are assembled from the shared constant so the
+-- rendered text stays byte-identical while the literal exists in exactly one place.
+local SD = markers.MARKERS.SECURITY_DENY
 
 local PATCH_MANIFEST = {
     is_mutation = true,
@@ -25,11 +29,15 @@ local PATCH_MANIFEST = {
         -- [MS-DENIAL-VISIBLE] The path jail answers with signal='DENIED' and output starting
         -- '[SECURITY DENY]'. result_ingest.detect_failure only tests FAILURE/ERROR, so without this
         -- the multi-stage lane scored a REFUSED write as a successful patch application.
-        if output:find("[SECURITY DENY]", 1, true) then return false, 'Security denial - file not written' end
-        if output:find("[PATCH FAILED]", 1, true) then return false, 'Patch failed to apply' end
-        if output:find("[DISK ERROR]", 1, true) then return false, 'Disk error during patch' end
-        if output:find("[MCP EXECUTION ERROR]", 1, true) then return false, 'MCP execution error' end
-        if output:find("[ERROR]", 1, true) and not output:find("[SUCCESS]", 1, true) then
+        -- [AUDIT A1] Recognition moved onto markers.find(). These are plain substring searches
+        -- (the originals passed find(x, 1, true)), so the boolean outcome is unchanged. The
+        -- ERROR/SUCCESS negation below is preserved verbatim: a successful patch that happens to
+        -- mention [ERROR] must still score as success.
+        if markers.find(output, "SECURITY_DENY") then return false, 'Security denial - file not written' end
+        if markers.find(output, "PATCH_FAILED") then return false, 'Patch failed to apply' end
+        if markers.find(output, "DISK_ERROR") then return false, 'Disk error during patch' end
+        if markers.find(output, "MCP_EXECUTION_ERROR") then return false, 'MCP execution error' end
+        if markers.find(output, "ERROR") and not markers.find(output, "SUCCESS") then
             return false, 'Patch execution error'
         end
         return true, nil
@@ -142,11 +150,11 @@ local function register(registry)
                 rel_path, full_path = path, path
             else
                 if path:match("^/") then
-                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                    return { output = "\n" .. SD .. ": path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" } -- [AUDIT A1]
                 end
                 rel_path = utils.normalize_path(root, path)
                 if rel_path:match("^%.%.") or rel_path:find("/%.%.") then
-                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                    return { output = "\n" .. SD .. ": path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" } -- [AUDIT A1]
                 end
                 full_path = root .. "/" .. rel_path
             end

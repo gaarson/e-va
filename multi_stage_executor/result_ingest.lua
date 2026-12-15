@@ -2,6 +2,7 @@ local registry = require("tool_registry")
 local logger = require("logger")
 local states = require("multi_stage_executor.states")
 local parsers = require("multi_stage_executor.parsers")
+local markers = require("protocol.markers") -- [AUDIT A1]
 
 -- ============================================================================
 -- [MSV2:result-extract] Execution-result ingestion + revision bookkeeping,
@@ -67,12 +68,16 @@ function M.detect_failure(host, tool_name, output_str, signal_str, classify_inpu
         local ok = registry.classify_result(tool_name, classify_input) -- [MSV5:hook-hardening]
         has_failure = signal_failure or (not ok)
     else
+        -- [AUDIT A1] Explicit per-key find() form, NOT markers.detect(): these checks are
+        -- OR-ed, so the boolean outcome is order-independent and the conversion is provably
+        -- behaviour-preserving. Each markers.find() is a plain substring search, exactly
+        -- equivalent to the Lua patterns it replaces ('%[ERROR%]' == literal '[ERROR]').
         has_failure = signal_failure
-            or output_str:find('%[PATCH FAILED%]') ~= nil
-            or output_str:find('%[ERROR%]') ~= nil
-            or output_str:find('%[DISK ERROR%]') ~= nil
-            or output_str:find('%[MCP EXECUTION ERROR%]') ~= nil
-            or output_str:find('%[MCP IPC ERROR%]') ~= nil
+            or markers.find(output_str, "PATCH_FAILED")
+            or markers.find(output_str, "ERROR")
+            or markers.find(output_str, "DISK_ERROR")
+            or markers.find(output_str, "MCP_EXECUTION_ERROR")
+            or markers.find(output_str, "MCP_IPC_ERROR")
     end
 
     return has_failure, enriched_result
