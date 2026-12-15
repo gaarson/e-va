@@ -10,16 +10,21 @@ function M.generate_unified_diff(old_lines, new_lines, filename)
     table.insert(diff_lines, "+++ " .. filename)
     local old_len = #old_lines
     local new_len = #new_lines
-    if old_len == new_len then
-        local identical = true
+    -- [MSV11:strict-diff] Byte-truthfulness gate. The fuzzy comparison below is kept for LINE
+    -- ALIGNMENT (existing tests lock in whitespace tolerance), but it must not decide whether the
+    -- files are identical: an indentation-only change ('  return 1' -> '    return 1') is collapsed
+    -- by the fuzzy pass, so the function used to return an EMPTY diff for a genuinely rewritten
+    -- file and the reviewer became structurally blind. strict_same is a pure byte comparison.
+    local strict_same = (old_len == new_len)
+    if strict_same then
         for idx = 1, old_len do
-            if not M.fuzzy_line_eq(old_lines[idx], new_lines[idx]) then
-                identical = false
+            if old_lines[idx] ~= new_lines[idx] then
+                strict_same = false
                 break
             end
         end
-        if identical then return "" end
     end
+    if strict_same then return "" end
     local i = 1
     local j = 1
     local iterations = 0
@@ -108,8 +113,18 @@ function M.generate_unified_diff(old_lines, new_lines, filename)
             end
         end
     end
+    -- [MSV11:strict-diff] The fuzzy alignment pass found no hunks, but the bytes differ
+    -- (whitespace-only change). Emitting "" here would hide a real rewrite from the reviewer,
+    -- so fall back to a full-file hunk: always non-empty whenever bytes differ.
     if #diff_lines <= 2 then
-        return ""
+        if strict_same then return "" end
+        table.insert(diff_lines, string.format("@@ -1,%d +1,%d @@", old_len, new_len))
+        for k = 1, old_len do
+            table.insert(diff_lines, "-" .. old_lines[k])
+        end
+        for k = 1, new_len do
+            table.insert(diff_lines, "+" .. new_lines[k])
+        end
     end
     return table.concat(diff_lines, "\n")
 end

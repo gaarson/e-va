@@ -168,7 +168,14 @@ local function register(registry)
                 ctx.file_states[rel_path] = "MODIFIED" -- [MSV6:state-vocab]
                 if ctx.mark_file_mutated then ctx:mark_file_mutated(rel_path) end -- [MSV6:dedup-invalidation]
                 ctx:squash_last_mutation(agent_name)
-                local diff_output = diff_str and diff_str ~= "" and ("\n\n--- UNIFIED DIFF ---\n" .. diff_str) or ""
+                -- [MSV11:no-diff-visible] An empty diff rendered as nothing, so the reviewer saw
+                -- '[SUCCESS]' with no '--- UNIFIED DIFF ---' section and stayed blind to the rewrite.
+                local diff_output
+                if diff_str and diff_str ~= "" then
+                    diff_output = "\n\n--- UNIFIED DIFF ---\n" .. diff_str
+                else
+                    diff_output = "\n\n[NO DIFF PRODUCED]: the file was rewritten but the textual diff is empty (whitespace-only or no-op change). Treat this as suspicious and verify the file content."
+                end
                 return { output = string.format("\n[SUCCESS]: Applied %d patch block(s) to %s.%s", changes_or_err, rel_path, diff_output), signal = "MUTATION_SUCCESS" }
               else
                 return { output = "\n[DISK ERROR]: " .. tostring(w_err) }

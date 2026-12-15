@@ -7,6 +7,10 @@ function M.apply_patch(original_content, llm_response)
     local start_time = os.clock()
     local TIMEOUT_SECONDS = 5
     local content = original_content:gsub("\r\n", "\n"):gsub("\r", "\n")
+    -- [MSV11:trailing-nl] diff.to_lines drops the final empty element, so the trailing
+    -- newline must be captured here and re-appended on success, otherwise every patch
+    -- silently deletes the file's last newline.
+    local had_trailing_nl = content:sub(-1) == "\n"
     local response = llm_response and llm_response:gsub("\r\n", "\n"):gsub("\r", "\n") or ""
     local changes_count = 0
     local errors = {}
@@ -161,15 +165,20 @@ function M.apply_patch(original_content, llm_response)
             end
         end
     end
+    -- [MSV11:atomic-patch] Errors are checked FIRST. Previously any single successful
+    -- block returned ok=true and the whole errors array was discarded, so callers wrote a
+    -- HALF-PATCHED file to disk labelled [SUCCESS]. Callers only write when ok is true,
+    -- so aborting here makes the write atomic.
+    if #errors > 0 then
+        return false, "Patch Failed:\n" .. table.concat(errors, "\n")
+            .. string.format("\nATOMIC ABORT: %d of %d block(s) would have applied, but %d block(s) failed. NOTHING was written to disk.",
+                changes_count, #blocks, #errors)
+    end
     if changes_count > 0 then
         local diff_str = diff.generate_unified_diff(original_lines, file_lines)
-        return true, table.concat(file_lines, "\n"), changes_count, diff_str
+        return true, table.concat(file_lines, "\n") .. (had_trailing_nl and "\n" or ""), changes_count, diff_str
     else
-        if #errors > 0 then
-            return false, "Patch Failed:\n" .. table.concat(errors, "\n")
-        else
-            return false, "No valid SEARCH/REPLACE blocks found. Ensure format:\n<<<<<<< SEARCH\n...\n=======\n...\n>>>>>>> REPLACE"
-        end
+        return false, "No valid SEARCH/REPLACE blocks found. Ensure format:\n<<<<<<< SEARCH\n...\n=======\n...\n>>>>>>> REPLACE"
     end
 end
 
