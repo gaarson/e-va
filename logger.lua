@@ -147,7 +147,37 @@ function M.error(msg, data)
     -- File output (with timestamp and indent)
     write_to_file("ERROR", full_msg)
 end
-
+-- Debug mode: turned on by the --debug CLI flag (agent/init.lua calls set_debug).
+-- WHY THIS EXISTS: agent/init.lua:98 has always called logger.set_debug(true), but this
+-- module never defined it, so --debug raised 'attempt to call a nil value' at require
+-- time and killed the process during startup (agent.lua is a bare require with no pcall).
+-- debug_mode was therefore permanently false and the if debug_mode gate in M.info was
+-- dead code. Defining the setter revives it: --debug now also prints [INFO] lines to
+-- stdout. That is the intended meaning of the flag, but it makes --debug verbose and it
+-- must NOT be combined with --pipe machine parsing (see debug_dump below).
+function M.set_debug(flag)
+    debug_mode = flag and true or false
+end
+function M.is_debug()
+    return debug_mode
+end
+-- Emit a multi-line diagnostic block to STDERR, gated on debug_mode (no-op otherwise).
+-- WHY STDERR AND NOT print(): --pipe uses stdout as its machine-readable protocol
+-- channel, so debug output must never land there. stderr reaches the same console.
+-- Callers MUST guard with a type check before calling: several specs replace this module
+-- with a partial stub (see __tests__/test_interrupt_signal.lua, test_ms_save_state.lua)
+-- that has no debug_dump, and an unguarded call would crash those suites.
+function M.debug_dump(title, body)
+    if not debug_mode then return end
+    local text = tostring(body or "")
+    local rule = "\27[90m---- [DEBUG] " .. tostring(title) .. " ----\27[0m"
+    io.stderr:write(rule .. "\n")
+    io.stderr:write(text)
+    if text:sub(-1) ~= "\n" then io.stderr:write("\n") end
+    io.stderr:write(rule .. "\n")
+    io.stderr:flush()
+    write_to_file("DEBUG", tostring(title) .. ":\n" .. text)
+end
 -- Indentation support
 
 function M.push_indent()
