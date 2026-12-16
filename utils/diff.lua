@@ -1,95 +1,77 @@
+-- ============================================================================
+-- utils/diff.lua :: THIN ADAPTER over the canonical diff engine.
+--
+-- WHY THIS FILE WAS REWRITTEN
+-- This module used to carry its own hand-rolled LCS diff. That engine was
+-- defective in four ways, and because
+-- multi_stage_executor/context_builder.lua uses it to render the REVIEWER'S
+-- revision view, every defect degraded the agent's ability to judge its own
+-- work:
+--
+--   1. Malformed hunk headers: it emitted '@@ -7 +7 @@' with no line counts,
+--      so the output was not a valid unified diff and no standard consumer
+--      (patch(1), git apply) could replay it.
+--   2. A hard 500-line cap returning the stub '[file too large for inline
+--      diff]', hiding the edit entirely on exactly the files most likely to
+--      need review.
+--   3. A no-change sentinel '-- No differences', which is shaped like a
+--      DELETION and displaced the whole file view on any no-op revision.
+--   4. A top insertion reported old-side start 1 instead of 0, because an
+--      'add' entry carries no .old field.
+--
+-- Meanwhile patcher/diff.lua -- the engine the PATCH PIPELINE itself uses --
+-- is correct: no size cap, counted headers, "" for byte-identical input, and
+-- proven replayable by patcher/__tests__/test_diff_properties.lua. The agent
+-- was therefore WRITING patches with the good engine and REVIEWING them with
+-- the broken one.
+--
+-- THIS FILE IS NOW AN ADAPTER. patcher/diff.lua is the single source of truth
+-- for diff generation. Delegating to it repairs:
+--   * valid counted hunk headers  '@@ -a,b +c,d @@'
+--   * no size cap
+--   * "" (empty string) for no change -- never deletion-shaped
+--   * correct old-side coordinate for a top insertion
+--
+-- PUBLIC SIGNATURE IS UNCHANGED:
+--   M.compute_diff(old_content, new_content, label_old, label_new) -> string
+-- utils/init.lua re-exports it and context_builder.lua calls it, so the
+-- string-in / string-out contract and the read_lines_raw line convention are
+-- preserved exactly.
+--
+-- REQUIRE-CYCLE SAFETY: patcher/diff.lua is a leaf module with zero requires
+-- (its first line is `local M = {}`), so requiring it from here cannot create
+-- a cycle.
+-- ============================================================================
+
 local file_io = require("utils.file_io")
+local engine_a = require("patcher.diff")
+
 local M = {}
+
 function M.compute_diff(old_content, new_content, label_old, label_new)
     label_old = label_old or "original"
     label_new = label_new or "modified"
+
+    -- Input convention unchanged: read_lines_raw normalizes CRLF/CR to LF and
+    -- drops ONE trailing empty element, so 'a\nb\nc\n' is three lines, not four.
     local old_lines = file_io.read_lines_raw(old_content or "")
     local new_lines = file_io.read_lines_raw(new_content or "")
-    local max_len = 500
-    if #old_lines > max_len or #new_lines > max_len then
-        return string.format("--- %s (%d lines)\n+++ %s (%d lines)\n[file too large for inline diff]",
-            label_old, #old_lines, label_new, #new_lines)
-    end
-    local m, n = #old_lines, #new_lines
-    local dp = {}
-    for i = 0, m do
-        dp[i] = {}
-        for j = 0, n do
-            dp[i][j] = 0
-        end
-    end
-    for i = 1, m do
-        for j = 1, n do
-            if old_lines[i] == new_lines[j] then
-                dp[i][j] = dp[i-1][j-1] + 1
-            else
-                dp[i][j] = math.max(dp[i-1][j], dp[i][j-1])
-            end
-        end
-    end
-    local result = {}
-    table.insert(result, "--- " .. label_old)
-    table.insert(result, "+++ " .. label_new)
-    local changes = {}
-    local i, j = m, n
-    while i > 0 or j > 0 do
-        if i > 0 and j > 0 and old_lines[i] == new_lines[j] then
-            table.insert(changes, {type="equal", old=i, new=j, line=old_lines[i]})
-            i = i - 1
-            j = j - 1
-        elseif j > 0 and (i == 0 or dp[i][j-1] >= dp[i-1][j]) then
-            table.insert(changes, {type="add", new=j, line=new_lines[j]})
-            j = j - 1
-        else
-            table.insert(changes, {type="del", old=i, line=old_lines[i]})
-            i = i - 1
-        end
-    end
-    local fwd = {}
-    for idx = #changes, 1, -1 do
-        table.insert(fwd, changes[idx])
-    end
-    local change_indices = {}
-    for idx = 1, #fwd do
-        if fwd[idx].type ~= "equal" then
-            table.insert(change_indices, idx)
-        end
-    end
-    if #change_indices == 0 then
-        return "-- No differences"
-    end
-    local ctx = 3
-    local hunk_groups = {}
-    local current_group = {start = change_indices[1] - ctx, end_idx = change_indices[1] + ctx}
-    for g = 2, #change_indices do
-        if change_indices[g] - ctx <= current_group.end_idx + ctx then
-            current_group.end_idx = change_indices[g] + ctx
-        else
-            table.insert(hunk_groups, current_group)
-            current_group = {start = change_indices[g] - ctx, end_idx = change_indices[g] + ctx}
-        end
-    end
-    table.insert(hunk_groups, current_group)
-    local output_lines = {}
-    table.insert(output_lines, "--- " .. label_old)
-    table.insert(output_lines, "+++ " .. label_new)
-    for _, grp in ipairs(hunk_groups) do
-        local s = math.max(1, grp.start)
-        local e = math.min(#fwd, grp.end_idx)
-        local old_line_num = fwd[s] and fwd[s].old or 1
-        local new_line_num = fwd[s] and fwd[s].new or 1
-        table.insert(output_lines, string.format("@@ -%d +%d @@", old_line_num, new_line_num))
-        for idx = s, e do
-            local c = fwd[idx]
-            if c.type == "equal" then
-                table.insert(output_lines, " " .. c.line)
-            elseif c.type == "del" then
-                table.insert(output_lines, "-" .. c.line)
-            elseif c.type == "add" then
-                table.insert(output_lines, "+" .. c.line)
-            end
-        end
-    end
-    return table.concat(output_lines, "\n")
+
+    -- [MS-DIFF-LABELS] BOTH labels are handed to the ENGINE, not patched back
+    -- onto the rendered string. generate_unified_diff takes the new-side label
+    -- as an optional 4th argument precisely so that callers never have to do
+    -- positional header surgery on the output -- which is fragile, because a
+    -- deleted line whose text begins with '-- ' renders as '--- ...' and is
+    -- indistinguishable from a header. Passing it in makes the header pair
+    -- correct by construction instead of correct by index arithmetic.
+    local d = engine_a.generate_unified_diff(old_lines, new_lines, label_old, label_new)
+
+    -- No change. The old engine returned '-- No differences' here: deletion-
+    -- shaped, and accepted by maybe_diff's pure-length test, so a no-op
+    -- revision wiped the reviewer's file view. "" is the correct answer.
+    if d == "" then return "" end
+
+    return d
 end
+
 return M
