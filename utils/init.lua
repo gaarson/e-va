@@ -14,6 +14,11 @@ M.flush_stream_buffer = ui.stream.flush_stream_buffer
 -- Re-export string functions
 M.trim = strings.trim
 M.utf8_safe_truncate = strings.utf8_safe_truncate -- [MSV4:utf8-truncate]
+-- [DIFF-AWARE-TRUNCATE] Unified diffs must survive truncation byte-intact: a hunk cut mid-line
+-- makes "the diff is large" indistinguishable from "the patch only partly applied". Call sites
+-- that may carry a diff section use these instead of a bare head slice.
+M.split_off_diff = strings.split_off_diff
+M.preserve_diff_truncate = strings.preserve_diff_truncate
 M.normalize_path = strings.normalize_path
 -- Re-export config functions
 M.deep_merge = config.deep_merge

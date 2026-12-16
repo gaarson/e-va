@@ -226,7 +226,13 @@ end
 function M:get_accumulated_result()
     return result_ingest.get_accumulated_result(self)
 end
-
+-- [MSV11:final-result] Latest attempt ONLY, for the SUCCESS path. get_accumulated_result
+-- concatenates every iteration (including failed ones) separated by '--- ITERATION BOUNDARY ---';
+-- that full history is what the error/warning path needs, but the success path must not leak
+-- broken intermediate diffs into the main agent's context.
+function M:get_final_result()
+    return result_ingest.get_final_result(self)
+end
 -- [MSV2:usage-accounting] runner reports real token usage when server provides it
 function M:account_usage(prompt_tokens, completion_tokens, cached_tokens)
     return state_machine.account_usage(self, prompt_tokens, completion_tokens, cached_tokens)
@@ -254,7 +260,10 @@ function M:reset()
     self._visual_queued = 0 -- [MSV5:image-queue-honesty]
     self.episode_policy = nil -- [MSV3:retry-policy]
     self._tools_used = nil -- [MSV3:multi-tool]
-    self._ctx_snapshot = {} -- [MSV4:diff-revision]
+    -- [MSV4:diff-revision][MSV13:revision-view] Renamed from _ctx_snapshot: the
+    -- revision baseline is now seeded once per path and never advanced by rendering,
+    -- so it must be cleared between episodes exactly as the old snapshot was.
+    self._ctx_baseline = {}
     self._intent_base = nil -- [MSV10:revision-dedup]
     self.episode_tools = nil -- [MSV3:multi-tool]
     self.observations = {} -- [MSV8:false-success] ensure get_crystallized() safe in mutating path

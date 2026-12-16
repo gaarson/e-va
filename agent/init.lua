@@ -14,6 +14,7 @@ local config_loader = require("agent.config")
 local state_mgr = require("agent.state")
 local cli_parser = require("agent.cli")
 local custom_tools_loader = require("agent.custom_tools")
+local custom_commands_loader = require("agent.custom_commands")
 local multi_stage = require("agent.multi_stage")
 local turn_module = require("agent.turn")
 local pipeline_module = require("agent.pipeline")
@@ -86,6 +87,8 @@ end
 
 -- 4. Load Custom Tools
 custom_tools_loader.load_custom_tools(config, require("tool_registry"), utils, ContextFlow, logger)
+-- 4.5 Load Custom Commands (user-defined /slash commands, analogue of step 4)
+custom_commands_loader.load_custom_commands(config, require("command_registry"), utils, logger)
 -- 5. Parse CLI Args
 -- Since agent.init is loaded via require() from agent.lua, varargs (...) are empty.
 -- Use the global arg table instead, skipping arg[0] (script name).

@@ -5,6 +5,7 @@
 local utils  = require("utils")
 local logger = require("logger")
 local limits = require("context.limits")
+local markers = require("protocol.markers") -- [AUDIT A1]
 
 -- Lazy accessors: pipeline.compact calls back into this module, so it must be
 -- resolved on first use to break the load-order cycle.
@@ -31,8 +32,12 @@ function M.add_message(ctx, agent_name, role, content, kind) -- [MSV4:msg-kind]
     -- context_injection.tool_docs.max_doc_chars, so they pass through byte-complete.
     if kind ~= "tool_docs" and role == "user" and type(content) == "string" and #content > cap then
         local head = content:sub(1, 32)
-        if head:match("^%[SHELL") or head:match("^%[SEARCH") or head:match("^%[FILE")
-            or head:match("^%[TOOL") or head:match("^%[MCP") then
+        -- [AUDIT A1] Anchored prefix tests moved onto markers.match_head(). The 'or' chain,
+        -- its short-circuit order and the enclosing role/kind/size guard are unchanged;
+        -- match_head() is a literal anchored compare, equivalent to the '^%[...' patterns.
+        if markers.match_head(head, "SHELL") or markers.match_head(head, "SEARCH")
+            or markers.match_head(head, "FILE") or markers.match_head(head, "TOOL")
+            or markers.match_head(head, "MCP") then
             content = content:sub(1, cap) .. "\n... [truncated]"
         end
     end

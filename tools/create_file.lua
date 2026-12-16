@@ -1,8 +1,16 @@
 local utils = require("utils")
+local markers = require("protocol.markers") -- [AUDIT A1]
+-- [AUDIT A1] Emitted protocol markers are assembled from the shared constant so the
+-- rendered text stays byte-identical while the literal exists in exactly one place.
+local SD = markers.MARKERS.SECURITY_DENY
 -- [MSV6:shell-quote] Same helper tools/mcp_client.lua uses for mkdir/find. Hand-rolled
 -- single-quoting is NOT safe: the path jail rejects a leading '/' and '..' segments but lets a
 -- bare quote through, so "foo'; rm -rf ~ ;'.lua" breaks out of the quoted shell string.
 local strings = require("utils.strings")
+-- [MS-DIFF-ARTIFACT] Ceiling for the reviewer-facing artifact. Generous on purpose:
+-- a diff is the ONE thing that must never be cut, so the budget is spent on prose
+-- first and the diff is preserved byte-intact by utils.preserve_diff_truncate.
+local ARTIFACT_BUDGET = 20000
 local CREATE_FILE_MANIFEST = {
     is_mutation = true,
     -- [MS-SHORTFORM] Short form LEADS. The manifest args_format is the last thing the model reads
@@ -22,10 +30,10 @@ classify = function(result)
         -- signal='DENIED' and output starting '[SECURITY DENY]'. result_ingest.detect_failure only
         -- tests FAILURE/ERROR, so without this the multi-stage lane scored a REFUSED write as a
         -- successful file creation and the agent proceeded on a false belief.
-        if output:find("[SECURITY DENY]", 1, true) then return false, 'Security denial - file not written' end
+        if markers.find(output, "SECURITY_DENY") then return false, 'Security denial - file not written' end -- [AUDIT A1]
         if output:find("[DISK ERROR]", 1, true) then return false, 'Disk error during file creation' end
-        if output:find("[MCP EXECUTION ERROR]", 1, true) then return false, 'MCP execution error' end
-        if output:find("[ERROR]", 1, true) then return false, 'File creation error' end
+        if markers.find(output, "MCP_EXECUTION_ERROR") then return false, 'MCP execution error' end -- [AUDIT A1]
+        if markers.find(output, "ERROR") then return false, 'File creation error' end -- [AUDIT A1]
         return true, nil
     end,
     generate_hint = [[
@@ -102,11 +110,11 @@ local function register(registry)
                 rel_path, full_path = path, path
             else
                 if path:match("^/") then
-                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                    return { output = "\n" .. SD .. ": path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" } -- [AUDIT A1]
                 end
                 rel_path = utils.normalize_path(root, path)
                 if rel_path:match("^%.%.") or rel_path:find("/%.%.") then
-                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                    return { output = "\n" .. SD .. ": path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" } -- [AUDIT A1]
                 end
                 full_path = root .. "/" .. rel_path
             end
@@ -123,7 +131,7 @@ local function register(registry)
         local created_here = ctx.file_states and ctx.file_states[rel_path] == "CREATED"
         if utils.file_exists(full_path) and not created_here and not (ctx.config.ALLOW_EXISTING_FILE_OVERWRITE == true) then
             return {
-                output = "[SECURITY DENY]: '" .. rel_path .. "' already exists. create_file refuses to overwrite. Use patch:" .. rel_path .. " to modify it, or read_file first to inspect it.",
+                output = SD .. ": '" .. rel_path .. "' already exists. create_file refuses to overwrite. Use patch:" .. rel_path .. " to modify it, or read_file first to inspect it.",
                 signal = "DENIED",
             }
         end
@@ -135,13 +143,69 @@ local function register(registry)
         if ctx.config.CREATE_BACKUPS ~= false and utils.file_exists(full_path) then
             utils.copy_file(full_path, full_path .. ".bak")
         end
+        -- [MS-DIFF-ARTIFACT] Snapshot the PRE-write state BEFORE anything mutates it.
+        -- Both sources are volatile at the wrong moment: ctx:add_file() below
+        -- overwrites knowledge_base[rel_path], and utils.file_exists() flips to
+        -- true the instant the write lands. Read them here or the diff has
+        -- nothing to diff against.
+        local existed_before = utils.file_exists(full_path)
+        local prev_content = ""
+        if existed_before then
+            -- [MS-DIFF-ARTIFACT] DISK IS GROUND TRUTH for this artifact. The
+            -- knowledge_base entry is a CACHE and can be stale: an external
+            -- editor, a git checkout or another process may have changed the
+            -- file after the last read. Diffing against a stale cache shows the
+            -- reviewer a change that never happened on disk -- the exact class
+            -- of fiction this artifact exists to prevent. The cache is kept
+            -- only as a fallback for a file that vanishes between the existence
+            -- check above and this read.
+            prev_content = utils.read_file_range(full_path) or ctx.knowledge_base[rel_path] or ""
+        end
         local w_ok, w_err = utils.write_file(full_path, file_content)
         if w_ok then
             ctx:add_file(rel_path, file_content)
-            ctx.file_states[rel_path] = "CREATED" -- [MSV6:state-vocab]
+            -- [MSV6:state-vocab] CREATED means WE made it. Overwriting a
+            -- pre-existing file under ALLOW_EXISTING_FILE_OVERWRITE is a
+            -- MODIFICATION: labelling it CREATED both lied in the handoff memo
+            -- and permanently satisfied the created_here escape hatch above,
+            -- silently unlocking further overwrites for the rest of the session.
+            ctx.file_states[rel_path] = existed_before and "MODIFIED" or "CREATED"
             if ctx.mark_file_mutated then ctx:mark_file_mutated(rel_path) end -- [MSV6:dedup-invalidation]
-            local preview = #file_content > 4000 and (file_content:sub(1, 4000) .. '\n...[truncated]') or file_content
-            return { output = string.format("\n[SUCCESS]: Created file %s (%d bytes).\n\n--- FILE CONTENT ---\n%s", rel_path, #file_content, preview), signal = "MUTATION_SUCCESS" }
+            if ctx.squash_last_mutation then ctx:squash_last_mutation(agent_name) end -- [MSV6:dedup-invalidation] parity with tools/patch.lua
+            -- [MS-DIFF-ARTIFACT] The reviewer judges a DIFF, not a head-slice.
+            --
+            -- WAS: a 4000-char head slice of the new content. Two failures at
+            -- once: on a REVISE iteration the reviewer could not see WHAT CHANGED
+            -- versus the previous attempt, and the silent truncation made a large
+            -- file indistinguishable from a partial write.
+            --
+            -- NOW: a real unified diff against the pre-write state. For a
+            -- brand-new file the old side is empty, so the whole file renders as
+            -- '+' lines -- exactly what the reviewer needs to judge syntax.
+            local diff_str = utils.compute_diff(prev_content, file_content,
+                existed_before and rel_path or "/dev/null", rel_path)
+            local total_lines = select(2, file_content:gsub("\n", ""))
+            local verb = existed_before and "Overwrote" or "Created"
+            local out
+            if diff_str == "" then
+                -- Byte-identical rewrite: there is genuinely nothing to show. Say
+                -- so plainly rather than emitting an empty section the reviewer
+                -- would reasonably read as a broken tool.
+                out = string.format("\n[SUCCESS]: %s file %s (%d bytes, %d lines).\n\n[NO CHANGE]: the written content is byte-identical to what was already on disk.",
+                    verb, rel_path, #file_content, total_lines)
+            else
+                out = string.format("\n[SUCCESS]: %s file %s (%d bytes, %d lines).\n\n--- UNIFIED DIFF ---\n%s",
+                    verb, rel_path, #file_content, total_lines, diff_str)
+            end
+            -- [MS-DIFF-ARTIFACT] Truncate the WHOLE string, never the bare diff.
+            -- utils.preserve_diff_truncate recognises a diff via the
+            -- '\n--- UNIFIED DIFF ---\n' sentinel (strings.split_off_diff); a
+            -- bare compute_diff result opens with '--- <label>' and would fall
+            -- through to a plain head-slice, reintroducing the exact defect.
+            if #out > ARTIFACT_BUDGET then
+                out = utils.preserve_diff_truncate(out, ARTIFACT_BUDGET)
+            end
+            return { output = out, signal = "MUTATION_SUCCESS" }
         else
             return { output = "\n[DISK ERROR]: " .. tostring(w_err) }
         end

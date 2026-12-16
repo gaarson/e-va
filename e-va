@@ -1,4 +1,24 @@
 #!/bin/bash
+# --- AUDIT A9: launcher-only opt-in flag ---
+# Consumed HERE and stripped from the argument vector so it can never reach the agent's own
+# argv handling. EVA_ALLOW_WRITABLE_CORE=1 is the equivalent environment opt-in.
+# Stripping is POSITION-INDEPENDENT: the flag is removed from EVERY slot, not just $1, so
+# "./e-va --pipe --allow-writable-core" cannot leak it into the agent's argv either.
+EVA_ALLOW_WRITABLE_CORE_FLAG=0
+_eva_filtered_args=()
+for _eva_arg in "$@"; do
+    if [ "$_eva_arg" = "--allow-writable-core" ]; then
+        EVA_ALLOW_WRITABLE_CORE_FLAG=1
+    else
+        _eva_filtered_args+=("$_eva_arg")
+    fi
+done
+if [ ${#_eva_filtered_args[@]} -gt 0 ]; then
+    set -- "${_eva_filtered_args[@]}"
+else
+    set --
+fi
+unset _eva_filtered_args _eva_arg
 # --- Version Flag ---
 if [ "$1" = "--version" ] || [ "$1" = "-v" ]; then
     echo "E-va Agent v1.0.0"
@@ -26,12 +46,25 @@ if [ ! -f "$AGENT_HOME/config.lua" ]; then
 fi
 # --- SAFETY CHECK: Protect Core Agent Files ---
 # Ensure AGENT_HOME is not writable by the current user to prevent accidental self-modification
-# In Docker, AGENT_HOME (/opt/e-va) is owned by root, so this should pass for chromeuser.
+# In Docker, AGENT_HOME (/opt/e-va) is owned by root, so [ -w ] is FALSE and this whole block is
+# skipped -- the container scenario behaves exactly as before.
 # If running locally as root, this check helps prevent destructive edits.
+# [AUDIT A9] The previous version printed two warnings and continued unconditionally, i.e. the
+# guard was decorative. It now requires an EXPLICIT opt-in: --allow-writable-core (already
+# stripped from "$@" above) or EVA_ALLOW_WRITABLE_CORE=1. Without it we refuse to start.
 if [ -w "$AGENT_HOME" ]; then
-    echo "[WARNING] AGENT_HOME ($AGENT_HOME) is writable by current user." >&2
-    echo "[WARNING] This poses a risk of accidental self-modification." >&2
-    # We do not exit here to allow local development flexibility, but we log the warning.
+    if [ "$EVA_ALLOW_WRITABLE_CORE_FLAG" = "1" ] || [ "$EVA_ALLOW_WRITABLE_CORE" = "1" ]; then
+        echo "[WARNING] AGENT_HOME ($AGENT_HOME) is writable by current user." >&2
+        echo "[WARNING] This poses a risk of accidental self-modification." >&2
+        echo "[WARNING] Writable core was explicitly acknowledged (--allow-writable-core / EVA_ALLOW_WRITABLE_CORE=1)." >&2
+    else
+        echo "[FATAL] AGENT_HOME ($AGENT_HOME) is writable by the current user." >&2
+        echo "[FATAL] A writable core allows the agent to accidentally modify its own source." >&2
+        echo "[FATAL] To proceed anyway, acknowledge the risk explicitly:" >&2
+        echo "[FATAL]   ./e-va --allow-writable-core ...   (or export EVA_ALLOW_WRITABLE_CORE=1)" >&2
+        echo "[FATAL] Recommended alternative: run in the Docker image where AGENT_HOME is root-owned." >&2
+        exit 1
+    fi
 fi
 if [ -n "$GIT_EVA_URL" ]; then
     echo "Cloning $GIT_EVA_URL ..."
@@ -71,8 +104,19 @@ fi
 
 LUA_VERSION=$(lua -v 2>&1 | awk '{print $2}' | cut -d. -f1,2)
 
-export LUA_PATH="$PROJECT_ROOT/.e-va-conf/?.lua;$AGENT_HOME/?.lua;$AGENT_HOME/?/init.lua;$AGENT_HOME/lua_modules/share/lua/${LUA_VERSION}/?.lua;$AGENT_HOME/lua_modules/share/lua/${LUA_VERSION}/?/init.lua;;"
-export LUA_CPATH="$AGENT_HOME/?.so;$AGENT_HOME/lua_modules/lib/lua/${LUA_VERSION}/?.so;;"
+# [AUDIT A4] Canonical LUA_PATH/LUA_CPATH generator. The runtime and the test harness
+# now build their search paths from ONE script (scripts/luapath.sh), so the two lists
+# cannot drift apart again. 'runtime' mode keeps $PROJECT_ROOT/.e-va-conf/?.lua FIRST,
+# preserving today's precedence exactly; the only addition is the protocol/ entries.
+_LUAPATH_SH="$AGENT_HOME/scripts/luapath.sh"
+if [ ! -f "$_LUAPATH_SH" ]; then _LUAPATH_SH="$PROJECT_ROOT/scripts/luapath.sh"; fi
+if [ ! -f "$_LUAPATH_SH" ]; then
+    echo "[FATAL] scripts/luapath.sh not found under AGENT_HOME or PROJECT_ROOT." >&2
+    exit 1
+fi
+. "$_LUAPATH_SH"
+luapath_export runtime "$PROJECT_ROOT" "$AGENT_HOME" "$LUA_VERSION"
+unset _LUAPATH_SH
 # --- TTY Detection & Auto-Mode Hint ---
 if [ -t 0 ] && [ $# -eq 0 ]; then
     echo "No arguments provided. Starting interactive TUI mode..."

@@ -1,5 +1,9 @@
 local utils = require("utils")
 local patcher = require("patcher")
+local markers = require("protocol.markers") -- [AUDIT A1]
+-- [AUDIT A1] Emitted protocol markers are assembled from the shared constant so the
+-- rendered text stays byte-identical while the literal exists in exactly one place.
+local SD = markers.MARKERS.SECURITY_DENY
 
 local PATCH_MANIFEST = {
     is_mutation = true,
@@ -25,11 +29,15 @@ local PATCH_MANIFEST = {
         -- [MS-DENIAL-VISIBLE] The path jail answers with signal='DENIED' and output starting
         -- '[SECURITY DENY]'. result_ingest.detect_failure only tests FAILURE/ERROR, so without this
         -- the multi-stage lane scored a REFUSED write as a successful patch application.
-        if output:find("[SECURITY DENY]", 1, true) then return false, 'Security denial - file not written' end
-        if output:find("[PATCH FAILED]", 1, true) then return false, 'Patch failed to apply' end
-        if output:find("[DISK ERROR]", 1, true) then return false, 'Disk error during patch' end
-        if output:find("[MCP EXECUTION ERROR]", 1, true) then return false, 'MCP execution error' end
-        if output:find("[ERROR]", 1, true) and not output:find("[SUCCESS]", 1, true) then
+        -- [AUDIT A1] Recognition moved onto markers.find(). These are plain substring searches
+        -- (the originals passed find(x, 1, true)), so the boolean outcome is unchanged. The
+        -- ERROR/SUCCESS negation below is preserved verbatim: a successful patch that happens to
+        -- mention [ERROR] must still score as success.
+        if markers.find(output, "SECURITY_DENY") then return false, 'Security denial - file not written' end
+        if markers.find(output, "PATCH_FAILED") then return false, 'Patch failed to apply' end
+        if markers.find(output, "DISK_ERROR") then return false, 'Disk error during patch' end
+        if markers.find(output, "MCP_EXECUTION_ERROR") then return false, 'MCP execution error' end
+        if markers.find(output, "ERROR") and not markers.find(output, "SUCCESS") then
             return false, 'Patch execution error'
         end
         return true, nil
@@ -142,11 +150,11 @@ local function register(registry)
                 rel_path, full_path = path, path
             else
                 if path:match("^/") then
-                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                    return { output = "\n" .. SD .. ": path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" } -- [AUDIT A1]
                 end
                 rel_path = utils.normalize_path(root, path)
                 if rel_path:match("^%.%.") or rel_path:find("/%.%.") then
-                    return { output = "\n[SECURITY DENY]: path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" }
+                    return { output = "\n" .. SD .. ": path '" .. path .. "' escapes PROJECT_ROOT.", signal = "DENIED" } -- [AUDIT A1]
                 end
                 full_path = root .. "/" .. rel_path
             end
@@ -157,7 +165,9 @@ local function register(registry)
             else return { output = "\n[ERROR] File not found on disk: " .. rel_path } end
         end
 
-        local ok, new_content, changes_or_err, diff_str = patcher.apply_patch(ctx.knowledge_base[rel_path], patch_body)
+        -- [MSV12:diff-path] rel_path is already resolved here; forwarding it makes the
+        -- reviewer-facing diff identify the file it belongs to.
+        local ok, new_content, changes_or_err, diff_str = patcher.apply_patch(ctx.knowledge_base[rel_path], patch_body, rel_path)
         if ok then
             if ctx.config.CREATE_BACKUPS ~= false then
                 utils.copy_file(full_path, full_path .. ".bak")
@@ -168,7 +178,14 @@ local function register(registry)
                 ctx.file_states[rel_path] = "MODIFIED" -- [MSV6:state-vocab]
                 if ctx.mark_file_mutated then ctx:mark_file_mutated(rel_path) end -- [MSV6:dedup-invalidation]
                 ctx:squash_last_mutation(agent_name)
-                local diff_output = diff_str and diff_str ~= "" and ("\n\n--- UNIFIED DIFF ---\n" .. diff_str) or ""
+                -- [MSV11:no-diff-visible] An empty diff rendered as nothing, so the reviewer saw
+                -- '[SUCCESS]' with no '--- UNIFIED DIFF ---' section and stayed blind to the rewrite.
+                local diff_output
+                if diff_str and diff_str ~= "" then
+                    diff_output = "\n\n--- UNIFIED DIFF ---\n" .. diff_str
+                else
+                    diff_output = "\n\n[NO DIFF PRODUCED]: the file was rewritten but the textual diff is empty (whitespace-only or no-op change). Treat this as suspicious and verify the file content."
+                end
                 return { output = string.format("\n[SUCCESS]: Applied %d patch block(s) to %s.%s", changes_or_err, rel_path, diff_output), signal = "MUTATION_SUCCESS" }
               else
                 return { output = "\n[DISK ERROR]: " .. tostring(w_err) }

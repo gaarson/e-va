@@ -8,6 +8,7 @@ local images = require("context.images")
 -- [ENV] Single source of truth for environment facts. render() is cached and cheap, so it is safe
 -- to call on every turn from get_system_prompt().
 local env = require("context.environment")
+local markers = require("protocol.markers") -- [AUDIT A1]
 --- Single injection strategy: stable_append (KV-cache friendly).
 --- Appends dynamic content as a separate user message at the end.
 local function _stable_append(messages, recency, digest)
@@ -16,12 +17,17 @@ local function _stable_append(messages, recency, digest)
     if block == "" then return end
     -- Remove any previous dynamic_context message to avoid accumulation
     for i = #messages, 1, -1 do
-        if messages[i].role == "user" and messages[i].content:match("^<dynamic_context>") then
+        if messages[i].role == "user" and markers.match_head(messages[i].content, "DYNAMIC_CONTEXT") then -- [AUDIT A1]
             table.remove(messages, i)
             break
         end
     end
-    table.insert(messages, { role = "user", content = "<dynamic_context>\n" .. block .. "\n</dynamic_context>" })
+    -- [AUDIT A1] Open and close tags are derived from ONE constant, so they can never
+    -- disagree. The closing tag is built by swapping the angle brackets of the opening
+    -- tag rather than being typed out a second time.
+    local dc_open = markers.MARKERS.DYNAMIC_CONTEXT
+    local dc_close = "</" .. dc_open:sub(2)
+    table.insert(messages, { role = "user", content = dc_open .. "\n" .. block .. "\n" .. dc_close })
 end
 -- ============================================================================
 -- CONTEXT BUILDING

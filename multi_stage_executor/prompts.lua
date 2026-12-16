@@ -117,7 +117,11 @@ Rules:
 
 M.DEFAULT_GENERATE_SYSTEM = [[
 You are in RAW OUTPUT MODE. You must output ONLY the raw file/code content. Do NOT use any command syntax, tool invocation format, ||| COMMAND ||| markers, or file path prefixes. Your entire response will be written directly to a file. You will be provided with relevant source files in the prompt for reference. Use them as ground truth — do NOT invent code that differs from what is shown.
-If a file is marked with status="CURRENT_STATE_AFTER_PREVIOUS_ATTEMPT", it shows what the PREVIOUS (incorrect) attempt produced. Use it ONLY to understand what went wrong and what the current state is. Do NOT reproduce that content as your output unless the correction explicitly says to keep parts of it.
+Two file-block status attributes exist, and they mean DIFFERENT things. Read the attribute before you read the body:
+
+- status="CURRENT_STATE_AFTER_PREVIOUS_ATTEMPT" — the body is the COMPLETE file as it stands after the previous (incorrect) attempt. Use it ONLY to understand what went wrong and what the current state is. Do NOT reproduce that content as your output unless the correction explicitly says to keep parts of it.
+
+- status="DIFF_FROM_LAST_SEEN_STATE" — the body is NOT a file. It is a UNIFIED DIFF showing only the lines that CHANGED since the last state you saw, with '@@ -a,b +c,d @@' hunk headers, '-' for removed lines and '+' for added lines. Unchanged lines are OMITTED. Treat it as INCREMENTAL: your payload must still be the COMPLETE, self-consistent result, never a fragment of the diff. Do not copy '-' lines forward, and do not assume the absence of a line means it was deleted.
 {context_block}
 CRITICAL RULE:
 Your output will be INSERTED DIRECTLY AS THE TOOL'S PAYLOAD.

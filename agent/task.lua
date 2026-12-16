@@ -135,7 +135,14 @@ function M.run_pipe_mode(ctx, config, utils, logger, execute_pipeline_fn, run_ag
                 ui.printer.line("Pipe mode ready. Awaiting task instruction.")
                 io.flush()
             elseif cmd.action == "HELP" then
-                io.write(command_parser.HELP_TEXT)
+                -- [CUSTOM COMMANDS] Lists user-defined commands too. Defensive: some specs
+                -- stub ui.command_parser with only { parse, HELP_TEXT }, so get_help_text()
+                -- may be absent. It returns HELP_TEXT byte-for-byte when nothing is registered.
+                if type(command_parser.get_help_text) == 'function' then
+                    io.write(command_parser.get_help_text())
+                else
+                    io.write(command_parser.HELP_TEXT)
+                end
                 io.flush()
             elseif cmd.action == "ABORT" then
                 ui.printer.pipe_marker("=== PIPE MODE EXIT ===")
@@ -145,6 +152,17 @@ function M.run_pipe_mode(ctx, config, utils, logger, execute_pipeline_fn, run_ag
                 io.flush()
             elseif cmd.action == "ERROR" then
                 ui.printer.line(cmd.message)
+                io.flush()
+            elseif cmd.action == "CUSTOM_COMMAND" then
+                -- [CUSTOM COMMANDS] Pipe-mode parity with agent/pipeline.lua. Reuse the shared,
+                -- never-raising dispatcher so a user command behaves identically here instead of
+                -- falling through to the else branch and being submitted to the LLM as literal text.
+                local ok_disp, disp = pcall(function() return require("agent.pipeline").run_custom_command end)
+                if ok_disp and type(disp) == "function" then
+                    disp(cmd, ctx, config)
+                else
+                    ui.printer.line("Custom command dispatcher is unavailable.")
+                end
                 io.flush()
             elseif cmd.action == "MESSAGE" then
                 if trimmed ~= "" then

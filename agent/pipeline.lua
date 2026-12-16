@@ -2,7 +2,20 @@ local status_server = require("status_server")
 local ui = require("ui")
 local strings = require("utils.strings")
 local command_parser = require("ui.command_parser")
+local markers = require("protocol.markers") -- [AUDIT A1]
 local M = {}
+--- Resolves which agent a pipeline stage targets. Single source of truth: the
+--- interactive (HITL) and pipe modes each carried their own copy of this chain,
+--- so a precedence edit in one silently diverged from the other (AUDIT.md A2).
+-- Priority is significant and locked by agent/__tests__/test_pipeline_stage_resolve.lua:
+-- stage.agent (string) wins over stage.agents (table first element, then string).
+function M.resolve_target_agent(stage)
+    local target_agent = "ARCHITECT"
+    if type(stage.agent) == "string" then target_agent = stage.agent
+    elseif type(stage.agents) == "table" and type(stage.agents[1]) == "string" then target_agent = stage.agents[1]
+    elseif type(stage.agents) == "string" then target_agent = stage.agents end
+    return target_agent
+end
 --- Classifies user input into a pipeline action. Pure function, no side effects.
 -- Returns a table with .action field (and optionally .target_idx, .message).
 -- Actions: ABORT_DIRECT, NEXT_STAGE, PREV_STAGE, SWITCH_STAGE, STATUS, HELP,
@@ -12,6 +25,37 @@ function M.classify_input(user_input, config)
         return { action = "ABORT_DIRECT" }
     end
     return command_parser.parse(user_input, config)
+end
+--- [CUSTOM COMMANDS] Executes a user-defined slash command coming from
+--- .e-va-conf/custom_commands.lua (see command_registry.lua).
+-- HARD GUARANTEE: this never raises and never calls os.exit. A misbehaving handler
+-- only prints its error, so the caller simply returns to the input loop.
+-- Shared by BOTH the interactive and the pipe-mode pause branches so the two stay symmetric.
+-- @param cmd table classification result with action == "CUSTOM_COMMAND"
+-- @param ctx ContextFlow instance
+-- @param config table effective config
+function M.run_custom_command(cmd, ctx, config)
+    local ok, err = pcall(function()
+        local rok, registry = pcall(require, "command_registry")
+        if not rok or type(registry) ~= "table" or type(registry.execute) ~= "function" then
+            ui.print_error("Custom command registry is unavailable.")
+            return
+        end
+        local result = registry.execute(cmd.name, cmd.args, ctx, config)
+        if type(result) ~= "table" then
+            result = { ok = true, output = tostring(result or "") }
+        end
+        local output = tostring(result.output or "")
+        local failed = (result.ok == false) or (result.signal == "FAILURE") or (result.signal == "ERROR")
+        if failed then
+            ui.print_error(output ~= "" and output or ("Custom command " .. tostring(cmd.name) .. " failed."))
+        elseif output ~= "" then
+            ui.printer.line(output)
+        end
+    end)
+    if not ok then
+        ui.print_error("Custom command failed: " .. tostring(err))
+    end
 end
 --- Executes the pipeline: iterates through stages, handles interactive/parallel/sequential modes,
 --- handoff logic, and loop-back mechanism.
@@ -72,12 +116,16 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
             status_server.poll()
 
             if stage.mode == "interactive" then
-                local target_agent = "ARCHITECT"
-                last_active_agent = target_agent
-                if type(stage.agent) == "string" then target_agent = stage.agent
-                elseif type(stage.agents) == "table" and type(stage.agents[1]) == "string" then target_agent = stage.agents[1]
-                elseif type(stage.agents) == "string" then target_agent = stage.agents end
-
+                -- [MSV11:resolve-agent] Resolution moved into M.resolve_target_agent (AUDIT.md A2).
+                -- The last_active_agent seeding is reproduced VERBATIM: the original code assigned
+                -- it BEFORE the if-chain ran, so it always captured the "ARCHITECT" default rather
+                -- than the resolved agent. That is a real defect -- handoff builds its memo from
+                -- config.AGENTS[last_active_agent], so interactive and pipe stages generate the
+                -- memo for ARCHITECT even when CODER did the work -- but correcting it changes
+                -- runtime behaviour and touches the handoff tests, which is outside this
+                -- refactoring wave. Left in place and flagged for whoever picks up A10.
+                last_active_agent = "ARCHITECT"
+                local target_agent = M.resolve_target_agent(stage)
                 logger.info(string.format("[INTERACTIVE MODE] Hooked to agent: %s", target_agent))
                 ui.pipeline_ui.start_hitl_session(target_agent)
                 while true do
@@ -125,6 +173,10 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                         -- Empty input, just continue the loop
                     elseif cmd.action == "ERROR" then
                         ui.print_error(cmd.message)
+                    elseif cmd.action == "CUSTOM_COMMAND" then
+                        -- [CUSTOM COMMANDS] User-defined /slash command. Safe by construction:
+                        -- run_custom_command() swallows every error and never exits the process.
+                        M.run_custom_command(cmd, ctx, config)
                     elseif cmd.action == "MESSAGE" and strings.trim(user_input) ~= "" then
                         local hist_before = #(ctx.history[target_agent] or {})
                         ctx:add_message(target_agent, "user", user_input)
@@ -157,7 +209,7 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                             local has_ms_summary = false
                             for i = hist_before + 1, #hist_now do
                                 local c = hist_now[i].content
-                                if type(c) == "string" and c:find("[MULTI-STAGE", 1, true) then
+                                if type(c) == "string" and markers.find(c, "MULTI_STAGE") then -- [AUDIT A1]
                                     has_ms_summary = true
                                     break
                                 end
@@ -179,11 +231,11 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                 -- [PIPE-MODE] Autonomous start + interactive pause.
                 -- Phase 1: Agent runs autonomously (AUTO_LOOP).
                 -- Phase 2: Interactive pause — user controls stage transitions.
-                local target_agent = "ARCHITECT"
-                last_active_agent = target_agent
-                if type(stage.agent) == "string" then target_agent = stage.agent
-                elseif type(stage.agents) == "table" and type(stage.agents[1]) == "string" then target_agent = stage.agents[1]
-                elseif type(stage.agents) == "string" then target_agent = stage.agents end
+                -- [MSV11:resolve-agent] Same extraction as the interactive branch (AUDIT.md A2);
+                -- the pre-resolution last_active_agent seeding is preserved verbatim there and
+                -- here alike. See the note in the interactive branch before changing either.
+                last_active_agent = "ARCHITECT"
+                local target_agent = M.resolve_target_agent(stage)
                 logger.info(string.format("[PIPE MODE] Executing agent: %s", target_agent))
                 -- PHASE 1: Autonomous execution
                 local sig = run_agent_turn_fn(target_agent, config.AGENTS[target_agent], turn, ctx, config, save_state)
@@ -258,6 +310,10 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                         -- Empty input: just continue waiting
                     elseif cmd.action == "ERROR" then
                         ui.print_error(cmd.message)
+                    elseif cmd.action == "CUSTOM_COMMAND" then
+                        -- [CUSTOM COMMANDS] Symmetric with the interactive branch: same helper,
+                        -- same guarantees (no raise, no os.exit), then back to the pause loop.
+                        M.run_custom_command(cmd, ctx, config)
                     elseif cmd.action == "MESSAGE" and strings.trim(user_input) ~= "" then
                         -- Send message to agent, trigger new autonomous round
                         ctx:add_message(target_agent, "user", user_input)

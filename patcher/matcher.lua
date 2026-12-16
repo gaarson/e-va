@@ -46,6 +46,15 @@ function M.find_all_matches_skip_empty(file_lines, search_lines)
     end
     return matches
 end
+-- [MS-BLANK-REPLACE] MATCHING ONLY. Never use the result of this function as
+-- the text to WRITE.
+--
+-- Dropping blank lines from a SEARCH block is harmless and desirable: the
+-- matcher already skips blank lines on the file side, so a stripped needle
+-- matches the same span. Applying it to a REPLACE block is destructive --
+-- every blank line the worker emitted would be silently deleted from the file
+-- on disk, so a function written with a blank line between its statements
+-- came back concatenated. See clone_lines below for the insertion side.
 function M.strip_all_empty(lns)
     local result = {}
     for _, l in ipairs(lns) do
@@ -54,5 +63,20 @@ function M.strip_all_empty(lns)
         end
     end
     return result
+end
+-- [MS-BLANK-REPLACE] Defensive copy of a block's lines with blank lines INTACT.
+-- This is the ONLY list that may be spliced into the file. The stripped form
+-- remains correct for locating the span and for the SEARCH==REPLACE identity
+-- check; it is simply not the payload.
+--
+-- The copy is belt-and-braces: Lua strings are immutable and no splice path
+-- mutates the source table, but handing the parser a private list means a
+-- future in-place edit cannot retroactively alter an earlier block's payload.
+function M.clone_lines(lns)
+    local out = {}
+    for i = 1, #lns do
+        out[i] = lns[i]
+    end
+    return out
 end
 return M

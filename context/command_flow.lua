@@ -88,9 +88,12 @@ function M.process_turn_response(ctx, agent_name, raw_content, executor)
         end
         local prev_output_section = ""
         if prev_output and #prev_output > 0 then
-            -- Truncate if too long
+            -- [DIFF-AWARE-TRUNCATE] This replayed output often IS a patch result carrying a
+            -- unified diff. A head slice at 4096 chars cut the hunk mid-line, so the agent could
+            -- not tell "the diff is simply large" from "the patch only partly applied". Preserve
+            -- the diff byte-intact and spend the budget on the surrounding text instead.
             if #prev_output > 4096 then
-                prev_output = prev_output:sub(1, 4096) .. "\n...(truncated)"
+                prev_output = utils.preserve_diff_truncate(prev_output, 4096)
             end
             prev_output_section = "\n\n--- PREVIOUS OUTPUT (this command was already executed) ---\n" .. prev_output .. "\n--- END PREVIOUS OUTPUT ---"
         end

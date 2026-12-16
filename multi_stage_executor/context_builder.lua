@@ -52,27 +52,67 @@ function M.build_generate_system_context(host)
     if norm_file_path ~= '' and self.ctx and self.ctx.config and self.ctx.config.PROJECT_ROOT then
         norm_file_path = utils.normalize_path(self.ctx.config.PROJECT_ROOT, norm_file_path)
     end
-    -- Determine file block status attribute (revision iterations mark previous state)
-    local file_status_attr = ''
-    if self.iteration > 1 then
-        file_status_attr = ' status="CURRENT_STATE_AFTER_PREVIOUS_ATTEMPT"'
-    end
+    -- [MS-DIFF-LABEL] The status attribute is computed PER BLOCK below, not once
+    -- here. It used to be a single value applied to every collected block
+    -- ('CURRENT_STATE_AFTER_PREVIOUS_ATTEMPT' whenever iteration > 1), but
+    -- maybe_diff may substitute a DIFF for the full file -- and telling the
+    -- worker "this is the current state" about a 7-line fragment is actively
+    -- misleading. DEFAULT_GENERATE_SYSTEM documents both attributes.
     -- Build context block from knowledge_base (relevant source files)
     local context_block = ''
     local max_context_chars = self.max_context_chars
     local collected = {}
     local total_len = 0
-    -- [MSV4:diff-revision] on revisions send a diff instead of the full file when shorter
-    local function maybe_diff(path, fc)
-        self._ctx_snapshot = self._ctx_snapshot or {}
-        local prev = self._ctx_snapshot[path]
-        local out = fc
-        if self.iteration > 1 and prev and prev ~= fc then
-            local okd, d = pcall(utils.compute_diff, prev, fc, path, path)
-            if okd and type(d) == "string" and #d < #fc then out = d end
+    -- [MSV4:diff-revision][MSV13:revision-view] On revisions, send a diff instead of
+    -- the full file when the diff is shorter AND is a genuine, replayable diff.
+    --
+    -- Four repairs over the previous version. Each closed a defect that blinded the
+    -- reviewer; see multi_stage_executor/__tests__/test_ms_revision_view.lua.
+    --
+    -- (a) SIDE-EFFECT FREE. The old code wrote `self._ctx_snapshot[path] = fc` INSIDE
+    --     this renderer, so building the context twice within one iteration produced
+    --     two DIFFERENT results (diff, then full file). The baseline now lives in a
+    --     separate table, is seeded ONCE on first sight of a path, and is never
+    --     advanced by rendering.
+    -- (b) CUMULATIVE. Because the baseline is never advanced, every revision diffs
+    --     against the state the reviewer last actually SAW, so successive edits all
+    --     stay visible instead of only the newest one.
+    -- (c) SEMANTIC ACCEPTANCE. The old test was purely `#d < #fc` -- LENGTH, never
+    --     meaning -- so an 18-byte no-change sentinel or a 77-byte "file too large"
+    --     stub could displace a 16801-byte file view. The swap now also demands a
+    --     non-empty result carrying a valid counted hunk header.
+    -- (d) UNTRUNCATED INPUT. Callers pass FULL content, not the budget-clamped slice,
+    --     so the diff no longer depends on a shifting context budget (which
+    --     manufactured phantom deletions at the tail as the thinking history grew).
+    --     Callers re-clamp the RESULT afterwards.
+    -- Returns (body, is_diff). is_diff is what lets the caller label the block
+    -- honestly: a diff body is INCREMENTAL against the last state the worker
+    -- saw, whereas a full body is the whole file. Collapsing the two into one
+    -- label is the defect this second return value exists to prevent.
+    local function maybe_diff(path, full_fc)
+        self._ctx_baseline = self._ctx_baseline or {}
+        local prev = self._ctx_baseline[path]
+        if not prev then
+            -- First time this path is seen in this episode: establish the baseline.
+            -- This is the ONLY write, and it happens exactly once per path.
+            self._ctx_baseline[path] = full_fc
+            return full_fc, false
         end
-        self._ctx_snapshot[path] = fc
-        return out
+        local out = full_fc
+        local is_diff = false
+        if self.iteration > 1 and prev ~= full_fc then
+            local okd, d = pcall(utils.compute_diff, prev, full_fc, path, path)
+            -- NB the header check is deliberately NOT anchored at position 1: the diff
+            -- begins with the '--- <label>' line, so a '^@@' anchor would never match
+            -- and this guard would silently disable every revision diff.
+            if okd and type(d) == "string" and d ~= ""
+               and #d < #full_fc
+               and d:find("@@ %-%d+,%d+ %+%d+,%d+ @@", 1) then
+                out = d
+                is_diff = true
+            end
+        end
+        return out, is_diff
     end
     if self.ctx and self.ctx.knowledge_base then
         local kb = self.ctx.knowledge_base
@@ -98,12 +138,32 @@ function M.build_generate_system_context(host)
                 end
                 if is_relevant then
                     local remaining = max_context_chars - total_len
-                    local fc = file_content
+                    -- [MSV13:revision-view] Diff the FULL content, then clamp whatever
+                    -- comes back. Clamping FIRST made the diff budget-dependent.
+                    --
+                    -- DELIBERATE: utils.preserve_diff_truncate was evaluated for this
+                    -- clamp and REJECTED. It keys on the sentinel
+                    -- "\n--- UNIFIED DIFF ---\n" (see strings.split_off_diff), but a
+                    -- compute_diff result opens with '--- <label>', so the helper never
+                    -- recognises it as a diff and falls through to
+                    -- utf8_safe_truncate(s, max_len) .. "\n...[truncated]" -- measured
+                    -- BYTE-IDENTICAL to the plain clamp below, at every budget tested.
+                    -- Routing through it would add a hop and imply protection that is
+                    -- not actually engaged. In practice this clamp rarely fires at all:
+                    -- a revision diff is ~275 bytes against a 200000-char budget.
+                    local fc, is_diff = maybe_diff(path, file_content) -- [MSV4:diff-revision]
                     if #fc > remaining - 50 then
                         fc = fc:sub(1, math.max(remaining - 50, 0)) .. '\n...[truncated]'
                     end
-                    fc = maybe_diff(path, fc) -- [MSV4:diff-revision]
-                    local block = string.format('<file path="%s"%s>\n%s\n</file>', path, file_status_attr, fc)
+                    -- [MS-DIFF-LABEL] Per-block attribute: a substituted diff is
+                    -- incremental, a full body is the whole file.
+                    local status_attr = ''
+                    if self.iteration > 1 then
+                        status_attr = is_diff
+                            and ' status="DIFF_FROM_LAST_SEEN_STATE"'
+                            or ' status="CURRENT_STATE_AFTER_PREVIOUS_ATTEMPT"'
+                    end
+                    local block = string.format('<file path="%s"%s>\n%s\n</file>', path, status_attr, fc)
                     collected[#collected + 1] = block
                     total_len = total_len + #block
                 end
@@ -123,15 +183,24 @@ function M.build_generate_system_context(host)
             local full_path = self.ctx.config.PROJECT_ROOT .. '/' .. norm_file_path
             local f = io.open(full_path, 'r')
             if f then
-                local fc = f:read('*a')
+                local fc_full = f:read('*a')
                 f:close()
                 local remaining = max_context_chars - total_len
                 if remaining > 100 then
+                    -- [MSV13:revision-view] Capture the untruncated content BEFORE any
+                    -- clamping, so the diff is budget-independent.
+                    local fc, is_diff = maybe_diff(norm_file_path, fc_full) -- [MSV4:diff-revision]
                     if #fc > remaining - 50 then
                         fc = fc:sub(1, math.max(remaining - 50, 0)) .. '\n...[truncated]'
                     end
-                    fc = maybe_diff(norm_file_path, fc) -- [MSV4:diff-revision]
-                    local block = string.format('<file path="%s"%s>\n%s\n</file>', norm_file_path, file_status_attr, fc)
+                    -- [MS-DIFF-LABEL] Same per-block rule as the KB loop above.
+                    local status_attr = ''
+                    if self.iteration > 1 then
+                        status_attr = is_diff
+                            and ' status="DIFF_FROM_LAST_SEEN_STATE"'
+                            or ' status="CURRENT_STATE_AFTER_PREVIOUS_ATTEMPT"'
+                    end
+                    local block = string.format('<file path="%s"%s>\n%s\n</file>', norm_file_path, status_attr, fc)
                     collected[#collected + 1] = block
                 end
             end

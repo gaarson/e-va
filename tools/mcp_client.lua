@@ -6,6 +6,7 @@ local utils = require("utils")
 local logger = require("logger")
 local encoding = require("utils.encoding")
 local strings = require("utils.strings")
+local markers = require("protocol.markers") -- [AUDIT A1]
 
 local msg_id = 0
 
@@ -247,9 +248,13 @@ function M.build_manifest(tool_schema, overrides)
             local output = type(result) == "table" and tostring(result.output or "") or tostring(result or "")
             local signal = type(result) == "table" and tostring(result.signal or "") or ""
             if signal == "FAILURE" or signal == "ERROR" then return false, "signal=" .. signal end
-            if output:find("[MCP EXECUTION ERROR]", 1, true) then return false, "MCP execution error" end
-            if output:find("[MCP IPC ERROR]", 1, true) then return false, "MCP IPC error" end
-            if output:find("[MCP ERROR]", 1, true) then return false, "MCP error" end
+            -- [AUDIT A1] Recognition moved onto markers.find(). ORDER IS LOAD-BEARING and is
+            -- preserved: the longest/most specific marker is tested first, so '[MCP EXECUTION
+            -- ERROR]' and '[MCP IPC ERROR]' win over the shorter '[MCP ERROR]' and the caller
+            -- receives the precise error label. Reversing these lines would change behaviour.
+            if markers.find(output, "MCP_EXECUTION_ERROR") then return false, "MCP execution error" end
+            if markers.find(output, "MCP_IPC_ERROR") then return false, "MCP IPC error" end
+            if markers.find(output, "MCP_ERROR") then return false, "MCP error" end
             return true, nil
         end,
         generate_hint = "PAYLOAD FORMAT: valid JSON object conforming to schema:\n" .. (require("cjson.safe").encode(schema) or "{}"),
