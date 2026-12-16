@@ -260,7 +260,10 @@ function M:reset()
     self._visual_queued = 0 -- [MSV5:image-queue-honesty]
     self.episode_policy = nil -- [MSV3:retry-policy]
     self._tools_used = nil -- [MSV3:multi-tool]
-    self._ctx_snapshot = {} -- [MSV4:diff-revision]
+    -- [MSV4:diff-revision][MSV13:revision-view] Renamed from _ctx_snapshot: the
+    -- revision baseline is now seeded once per path and never advanced by rendering,
+    -- so it must be cleared between episodes exactly as the old snapshot was.
+    self._ctx_baseline = {}
     self._intent_base = nil -- [MSV10:revision-dedup]
     self.episode_tools = nil -- [MSV3:multi-tool]
     self.observations = {} -- [MSV8:false-success] ensure get_crystallized() safe in mutating path
