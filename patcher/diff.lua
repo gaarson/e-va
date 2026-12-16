@@ -124,8 +124,18 @@ local function reduce_identity_ops(old_mid, new_mid)
     end
     return ops
 end
-function M.generate_unified_diff(old_lines, new_lines, filename)
+-- [MS-DIFF-LABELS] `new_filename` is OPTIONAL and defaults to `filename`, so
+-- every existing 3-argument caller produces byte-identical output.
+--
+-- WHY IT EXISTS: the engine stamped BOTH header lines with one label, so a
+-- reviewer reading '--- path' / '+++ path' could not tell which side was before
+-- and which was after. Callers that know both sides can now say so directly,
+-- instead of each reimplementing positional header surgery on the rendered
+-- string (which is fragile: a deleted line beginning '-- ' renders as '--- ...'
+-- and is indistinguishable from a header).
+function M.generate_unified_diff(old_lines, new_lines, filename, new_filename)
     filename = filename or "file"
+    new_filename = new_filename or filename
     local old_len = #old_lines
     local new_len = #new_lines
     -- [MSV11:strict-diff] Byte-truthfulness gate. Fuzzy comparison is deliberately NOT used to
@@ -292,7 +302,7 @@ function M.generate_unified_diff(old_lines, new_lines, filename)
     end
     local diff_lines = {}
     table.insert(diff_lines, "--- " .. filename)
-    table.insert(diff_lines, "+++ " .. filename)
+    table.insert(diff_lines, "+++ " .. new_filename)
     local prev_trail = 0
     for si = 1, #spans do
         local sp = spans[si]

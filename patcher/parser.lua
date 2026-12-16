@@ -62,7 +62,19 @@ function M.apply_patch(original_content, llm_response, filename)
     end
     for _, block in ipairs(blocks) do
         local s_lines = matcher.strip_all_empty(block.search_lines)
+        -- [MS-BLANK-REPLACE] r_lines is the STRIPPED form: correct for locating
+        -- the span and for the identity check below, WRONG as the payload.
+        -- r_raw is the byte-faithful block, blank lines included, and is what
+        -- every splice path inserts.
+        --
+        -- KNOWN LIMITATION (pre-existing, deliberately not widened here): the
+        -- identity check compares the STRIPPED forms, so a REPLACE that differs
+        -- from SEARCH only by added blank lines is still reported as "EXACTLY
+        -- identical". Tightening it to raw comparison would let whitespace-only
+        -- edits through, which collides with the existing identical-block
+        -- rejection guards; that trade-off is out of scope for this fix.
         local r_lines = matcher.strip_all_empty(block.replace_lines)
+        local r_raw = matcher.clone_lines(block.replace_lines)
         local has_content = false
         for _, l in ipairs(s_lines) do
             if l and l:match("%S") then has_content = true; break end
@@ -85,8 +97,8 @@ function M.apply_patch(original_content, llm_response, filename)
                     for k = 1, s_line - 1 do
                         new_file_lines[#new_file_lines + 1] = file_lines[k]
                     end
-                    for k = 1, #r_lines do
-                        new_file_lines[#new_file_lines + 1] = r_lines[k]
+                    for k = 1, #r_raw do
+                        new_file_lines[#new_file_lines + 1] = r_raw[k]
                     end
                     for k = e_line + 1, #file_lines do
                         new_file_lines[#new_file_lines + 1] = file_lines[k]
@@ -124,7 +136,7 @@ function M.apply_patch(original_content, llm_response, filename)
                             if sidx > #s_lines then
                                 local cnt = span_end - mi + 1
                                 for _ = 1, cnt do table.remove(file_lines, mi) end
-                                for ri = #r_lines, 1, -1 do table.insert(file_lines, mi, r_lines[ri]) end
+                                for ri = #r_raw, 1, -1 do table.insert(file_lines, mi, r_raw[ri]) end
                                 changes_count = changes_count + 1
                             end
                         end
@@ -162,7 +174,7 @@ function M.apply_patch(original_content, llm_response, filename)
                                 if sidx > #norm_s_lines then
                                     local cnt = span_end - mi + 1
                                     for _ = 1, cnt do table.remove(file_lines, mi) end
-                                    for ri = #r_lines, 1, -1 do table.insert(file_lines, mi, r_lines[ri]) end
+                                    for ri = #r_raw, 1, -1 do table.insert(file_lines, mi, r_raw[ri]) end
                                     changes_count = changes_count + 1
                                 end
                             end
@@ -187,7 +199,17 @@ function M.apply_patch(original_content, llm_response, filename)
                 changes_count, #blocks, #errors)
     end
     if changes_count > 0 then
-        local diff_str = diff.generate_unified_diff(original_lines, file_lines, filename)
+        -- [MS-DIFF-LABELS] Distinct old/new labels using the universal git
+        -- convention ('a/<path>' -> 'b/<path>'). Previously both headers carried
+        -- the same path, so the reviewer saw '--- path' over '+++ path' and had
+        -- to infer the direction from the +/- glyphs alone.
+        --
+        -- Caller-side fix, deliberately: patcher/diff.lua is the single source of
+        -- truth for diff generation and is heavily property-tested, so the engine
+        -- gained only an OPTIONAL extra parameter (3-arg callers are unchanged).
+        local label = filename or "file"
+        local diff_str = diff.generate_unified_diff(original_lines, file_lines,
+            "a/" .. label, "b/" .. label)
         -- [MSV12:crlf] Restore the original dominant ending on the way out. Safe because
         -- 'content' was fully normalized above, so no stray \r exists in file_lines and this
         -- gsub cannot double up into \r\r\n. The diff is computed from normalized lines on both

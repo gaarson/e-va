@@ -27,14 +27,16 @@ describe("Patcher - Basic Functionality", function()
 
     it("should apply a simple SEARCH/REPLACE block", function()
         local original = "line1\nline2\nline3"
+        -- [MS-BLANK-REPLACE] The blank lines that used to pad this literal were
+        -- INCIDENTAL FORMATTING, not content under test. They are gone because
+        -- the patcher now honours blank lines inside a REPLACE block verbatim,
+        -- so leaving them in would make this BASIC-FUNCTIONALITY test assert on
+        -- whitespace it never meant to exercise. Dedicated coverage for blank
+        -- line preservation lives in test_parser_semantics.lua (D6, retired).
         local patch = [[<<<<<<< SEARCH
-
 line2
-
 =======
-
 LINE2
-
 >>>>>>> REPLACE]]
 
         local success, result = patcher.apply_patch(original, patch)
@@ -126,14 +128,13 @@ end
 
     it("should handle content containing >>>>>>> REPLACE inside SEARCH block", function()
         local original = "local x = 1"
+        -- [MS-BLANK-REPLACE] Same rationale as the basic test above: the padding
+        -- blank lines were literal-formatting artifacts. This test is about a
+        -- '>>>>>>> REPLACE' appearing inside SEARCH content, not about spacing.
         local patch = [[<<<<<<< SEARCH
-
 local x = 1
-
 =======
-
 local x = 2
-
 >>>>>>> REPLACE]]
 
         local success, result = patcher.apply_patch(original, patch)
