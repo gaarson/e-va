@@ -97,6 +97,49 @@ local function dump_review_artifact(host, tool_name)
         tostring(tool_name or "?"), tostring(host.file_path or "<none>"), tostring(host.iteration or "?"))
     pcall(logger.debug_dump, title, body)
 end
+-- [MS-REVIEW-TRACE] ALWAYS-ON structured trace of the review artifact.
+--
+-- WHY: dump_review_artifact below only fires under --debug, so in normal
+-- operation there was NO persistent evidence of what the reviewer was actually
+-- shown. When a review loop approves something wrong, the first question is
+-- always "did the reviewer even SEE the diff?" -- and that question was
+-- unanswerable without reproducing the run under a debug flag.
+--
+-- This records METADATA ONLY (sizes, diff presence, hunk count), never the
+-- artifact body, so it is cheap enough to leave on permanently and cannot
+-- flood the log with file contents.
+--
+-- HUNK COUNT is the load-bearing field: a diff with zero hunks means the tool
+-- reported a mutation while producing no visible change, which is exactly the
+-- class of silent failure this whole trace exists to expose.
+local function trace_review_artifact(host, tool_name)
+    if type(logger) ~= "table" or type(logger.info) ~= "function" then return end
+    local body = tostring(host.last_result or "")
+    -- Diff detection mirrors the tools' own contract: patch and create_file both
+    -- emit the '\n--- UNIFIED DIFF ---\n' sentinel. A bare compute_diff result
+    -- (the generate-stage revision view) opens with '--- <label>' instead and is
+    -- NOT an execution artifact, so it is correctly excluded here.
+    local has_diff = body:find("\n--- UNIFIED DIFF ---\n", 1, true) ~= nil
+    local hunks = 0
+    if has_diff then
+        for line in (body .. "\n"):gmatch("([^\n]*)\n") do
+            if line:sub(1, 3) == "@@ " then hunks = hunks + 1 end
+        end
+    end
+    local ok, msg = pcall(string.format,
+        "[MS-REVIEW-TRACE] tool=%s file=%s iteration=%s artifact_bytes=%d diff=%s hunks=%d",
+        tostring(tool_name or "?"),
+        tostring(host.file_path or "<none>"),
+        tostring(host.iteration or "?"),
+        #body,
+        has_diff and "yes" or "no",
+        hunks)
+    if ok then
+        -- pcall'd: a logging failure must never break the review prompt.
+        pcall(logger.info, msg)
+    end
+end
+
 function M.build_review_prompt(host)
     local self = host -- local alias keeps the extracted body byte-identical
     local tool_name = self.intent and self.intent.TOOL or ""
@@ -121,7 +164,8 @@ function M.build_review_prompt(host)
         execution_output = self.last_result or "",
         tool_specific_checks = checks_block,
     })
-    dump_review_artifact(self, tool_name)
+    trace_review_artifact(self, tool_name) -- [MS-REVIEW-TRACE] always on
+    dump_review_artifact(self, tool_name)  -- full body, --debug only
     return rendered
 end
 
