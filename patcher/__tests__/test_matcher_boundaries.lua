@@ -3,21 +3,37 @@ local diff = require("patcher.diff")
 local matcher = require("patcher.matcher")
 
 -- Probe the compiled C extension. It is built by scripts/luapath.sh, which
--- run_tests.sh sources, so it resolves normally under the official runner. We
--- still guard the require so the suite degrades to `pending` rather than erroring
--- out if the .so is missing (e.g. someone runs busted directly).
-local core_ok, patcher_core = pcall(require, "patcher_core")
--- A successful require is NOT sufficient evidence that the real C extension is
--- present. Other suites (llm_handler/__tests__/test_stream.lua and
--- __tests__/test_stream_usage_finish.lua) install a MOCK via
--- package.preload["patcher_core"]; busted runs every file in ONE Lua state, so a
--- mock left behind makes require succeed while exposing none of the real API.
--- Guarding on the presence of the actual entry point is what keeps this suite
--- honest in both a standalone run and a full-suite run.
+-- run_tests.sh sources, so it resolves normally under the official runner.
+--
+-- A plain require is NOT enough. busted runs every discovered file in ONE Lua
+-- state, and llm_handler/__tests__/test_stream.lua plus
+-- __tests__/test_stream_usage_finish.lua install a MOCK at
+-- package.preload["patcher_core"] exposing only the ESC/SIGINT helpers.
+-- Whichever runs first would otherwise hide the real .so from this suite and
+-- silently degrade every C-extension test to pending.
+--
+-- So: temporarily clear the preload/loaded entries, require the genuine module,
+-- then put back whatever was there before. The restore is essential -- other
+-- suites depend on their own mock being present.
+local function load_real_core()
+    local saved_preload = package.preload["patcher_core"]
+    local saved_loaded = package.loaded["patcher_core"]
+    package.preload["patcher_core"] = nil
+    package.loaded["patcher_core"] = nil
+    local ok, mod = pcall(require, "patcher_core")
+    package.preload["patcher_core"] = saved_preload
+    package.loaded["patcher_core"] = saved_loaded
+    if ok and type(mod) == "table"
+        and type(mod.find_unique_fuzzy_block) == "function" then
+        return mod
+    end
+    return nil
+end
+
+local patcher_core = load_real_core()
+local core_ok = patcher_core ~= nil
 local function core_available()
-    return core_ok
-        and type(patcher_core) == "table"
-        and type(patcher_core.find_unique_fuzzy_block) == "function"
+    return patcher_core ~= nil
 end
 
 -- ============================================================================

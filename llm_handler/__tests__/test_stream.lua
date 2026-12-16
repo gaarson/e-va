@@ -34,6 +34,10 @@ describe("Stream Processing", function()
             end
         }
     end
+    -- Snapshot the ambient module state so this mock cannot leak into suites that
+    -- run after us: busted executes every file in ONE Lua state.
+    local orig_preload_patcher_core = package.preload["patcher_core"]
+    local orig_loaded_patcher_core = package.loaded["patcher_core"]
     -- Mock patcher_core
     package.preload["patcher_core"] = function()
         return {
@@ -53,6 +57,10 @@ describe("Stream Processing", function()
                 consume_sigint = function() return false end
             }
         end
+    end)
+    after_each(function()
+        package.preload["patcher_core"] = orig_preload_patcher_core
+        package.loaded["patcher_core"] = orig_loaded_patcher_core
     end)
     it("should load the module and have process_stream function", function()
         assert.is_not_nil(stream_mod)
