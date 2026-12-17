@@ -1,5 +1,6 @@
 local status_server = require("status_server")
 local ui = require("ui")
+local tty = require("ui.tty")
 local strings = require("utils.strings")
 local command_parser = require("ui.command_parser")
 local markers = require("protocol.markers") -- [AUDIT A1]
@@ -262,6 +263,15 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                         os.exit(1)
                     end
                 end
+                -- [DEFECT 1 FIX] Phase 2 is gated on a real TTY. Without one, ui.pipeline_ui.get_user_input
+                -- -> ui.input.read_text reads the SAME stdin as agent/task.lua's run_pipe_mode loop and
+                -- steals the orchestrator's next task (and a stray blank line aborts with exit code 0).
+                -- Converted stages must never wait for user input between turns (docs/docker-pipe-etc.md).
+                if not tty.is_tty then
+                    logger.info(string.format("[PIPE] No TTY: skipping interactive pause for agent '%s'.", target_agent))
+                    stage_complete = true
+                end
+                if tty.is_tty then
                 -- PHASE 2: Interactive pause
                 ui.printer.banner("[PIPE PAUSE]", ui.colors.cyan)
                 ui.printer.line(string.format("Agent '%s' finished. Type /go to proceed, or send a message to continue.", target_agent))
@@ -340,6 +350,7 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                         ui.printer.line(string.format("[PIPE PAUSE] Agent '%s' finished. Type /go to proceed, or send a message to continue.", target_agent))
                     end
                     io.write("\n")
+                end
                 end
             elseif stage.mode == "parallel" then
                 -- [MSV4:parallel-fix] coroutines are synchronous here; correct done-accounting, no double decrement

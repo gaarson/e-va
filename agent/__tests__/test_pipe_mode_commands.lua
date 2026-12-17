@@ -116,6 +116,9 @@ describe("Pipeline Pipe Mode", function()
         AGENTS = { ARCHITECT = {}, CODER = {} },
         HANDOFF = { enabled = false },
     }
+    -- [DEFECT 1 KNOCK-ON] These cases deliberately exercise the interactive pause path,
+    -- so they must pin a TTY rather than inherit whatever TERM the harness happens to set.
+    package.loaded["ui.tty"] = { is_tty = true }
     local logger = { info = function() end, warn = function() end, error = function() end }
     before_each(function()
         for k in pairs(entered_stages) do entered_stages[k] = nil end
