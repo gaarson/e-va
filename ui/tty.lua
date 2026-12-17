@@ -1,25 +1,38 @@
 local M = {}
 
 --- Detects whether stdout is connected to a TTY.
--- Uses multiple fallback strategies for maximum compatibility across Lua versions and environments.
+-- Authoritative OS probes are tried BEFORE any heuristic, so a container or CI job with
+-- TERM set but piped stdout is correctly reported as non-interactive instead of entering
+-- raw-mode TUI rendering and leaking ANSI escapes into machine-readable output.
+-- Order: io.stdout:isatty() -> POSIX 'test -t 1' -> TERM heuristic (last resort).
 -- @return boolean: true if running in a TTY, false otherwise
 function M.detect()
-    -- Primary: io.stdout:isatty() (available in LuaJIT and Lua 5.2+)
+    -- Primary: io.stdout:isatty() (available in LuaJIT and some Lua builds)
     if io.stdout and type(io.stdout.isatty) == 'function' then
-        return io.stdout:isatty()
+        return io.stdout:isatty() and true or false
     end
 
-    -- Fallback 1: Check TERM environment variable
-    local term = os.getenv('TERM')
-    if term and term ~= '' and term ~= 'dumb' then
-        return true
-    end
-
-    -- Fallback 2: Shell test (POSIX)
-    local ok, exec_ok, how, code = pcall(function()
+    -- Secondary: authoritative shell probe. Accepts BOTH result shapes returned by
+    -- os.execute: LuaJIT's (true, 'exit', 0) and stock Lua 5.4's single status number.
+    local ok, r1, r2, r3 = pcall(function()
         return os.execute('test -t 1 >/dev/null 2>&1')
     end)
-    if ok and exec_ok and code == 0 then
+    if ok then
+        if type(r1) == 'number' then
+            -- Stock Lua 5.4: exit status only. An authoritative answer is TERMINAL --
+            -- a non-zero status means "not a TTY" and must not fall through to TERM.
+            return r1 == 0
+        elseif r1 ~= nil then
+            -- LuaJIT: success flag plus 'exit'/'signal' and the exit code. Also terminal.
+            if r3 == nil or r3 == 0 then return true end
+            return false
+        end
+    end
+
+    -- Last resort heuristic: reached ONLY when no OS probe could answer at all (e.g. no
+    -- shell available in the sandbox). TERM alone never overrides an answered probe.
+    local term = os.getenv('TERM')
+    if term and term ~= '' and term ~= 'dumb' then
         return true
     end
 
