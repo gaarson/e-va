@@ -15,6 +15,9 @@ local state_mgr = require("agent.state")
 local cli_parser = require("agent.cli")
 local custom_tools_loader = require("agent.custom_tools")
 local custom_commands_loader = require("agent.custom_commands")
+-- [STREAM-HANDLER] User-provided tap on streamed assistant TEXT (TTS etc.).
+-- Inert unless .e-va-conf/stream_handler.lua exists; see config.STREAM_HANDLER.
+local stream_handler_loader = require("agent.stream_handler")
 local multi_stage = require("agent.multi_stage")
 local turn_module = require("agent.turn")
 local pipeline_module = require("agent.pipeline")
@@ -89,6 +92,24 @@ end
 custom_tools_loader.load_custom_tools(config, require("tool_registry"), utils, ContextFlow, logger)
 -- 4.5 Load Custom Commands (user-defined /slash commands, analogue of step 4)
 custom_commands_loader.load_custom_commands(config, require("command_registry"), utils, logger)
+-- 4.6 Load Stream Handler (optional tap on streamed model output)
+-- Wraps utils.stream_token_printer ONCE so every existing printer call site
+-- (turn.lua, stage_call.lua, recovery.lua) fans out to the handler untouched.
+-- No handler file => nothing is wrapped and streaming is byte-identical.
+do
+    local ok_install, installed = pcall(stream_handler_loader.install, utils, config, logger)
+    if not ok_install then
+        -- Must never abort startup: a broken handler simply stays disabled.
+        logger.error("[STREAM_HANDLER] install failed: " .. tostring(installed))
+        ui.printer.line("[STREAM HANDLER] Disabled (load error) - default streaming behavior")
+    elseif installed then
+        local sh_cfg = config.STREAM_HANDLER or {}
+        ui.printer.line(string.format("[STREAM HANDLER] Loaded %s", tostring(sh_cfg.path or ".e-va-conf/stream_handler.lua")))
+    else
+        stream_handler_loader.stub_default(logger)
+        ui.printer.line("[STREAM HANDLER] Disabled (no handler file) - default streaming behavior")
+    end
+end
 -- 5. Parse CLI Args
 -- Since agent.init is loaded via require() from agent.lua, varargs (...) are empty.
 -- Use the global arg table instead, skipping arg[0] (script name).

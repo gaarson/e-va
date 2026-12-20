@@ -264,6 +264,46 @@ function M.get()
         cooldown_turns = 5,      -- Number of turns to wait before retrying the failed tool
         warning_message = true,  -- Whether to inject a warning message to the agent
     }
+    -- ========================================================================
+    -- STREAM_HANDLER: user-provided tap on the model's STREAMED output.
+    --
+    -- When `path` exists it is loaded once at startup (agent/stream_handler.lua)
+    -- and every stream token printer created afterwards is wrapped so that the
+    -- assistant TEXT is ALSO forwarded to the handler while generation continues.
+    -- Typical use: pipe sentences to a TTS service and speak them live.
+    --
+    --   * TEXT ONLY — reasoning / thinking tokens are stripped out and NEVER
+    --     reach the handler.
+    --   * NON-BLOCKING REQUIRED — hooks run synchronously on the streaming path.
+    --     A consumer that lags behind generation (TTS!) must queue internally
+    --     (own process / thread / coroutine). Blocking here stalls the stream.
+    --   * MISSING FILE = FEATURE DISABLED — utils.stream_token_printer stays
+    --     untouched, behaviour is byte-identical to having no such key.
+    --   * on_tool_call is a RESERVED future hook (inject tool docs before a tool
+    --     runs); it is inert today and not wired into command execution.
+    --   * [BACKPRESSURE] OPT-IN PARKING — the sanctioned way to make the core wait:
+    --     on_chunk(text, agent_name) MAY return false (or { block = true }) to mean
+    --     "I am saturated". The core then polls on_drain(agent_name) -> boolean every
+    --     poll_interval seconds and resumes emitting once it returns truthy.
+    --     Total parked time is capped by max_wait_seconds; afterwards ONE warning is
+    --     logged and the tap stays non-blocking forever, so it can never deadlock.
+    --     flush() does one final bounded drain wait so the last sentence finishes being
+    --     spoken before the next pipeline step advances. Parking holds back ONLY the
+    --     handler tap — the terminal UI keeps printing and never freezes.
+    --     Inert unless the handler defines these hooks: zero extra calls, zero sleeps.
+    --
+    -- Overridable per project via .e-va-conf/config.lua. See
+    -- .e-va-conf/stream_handler.example.lua for a commented template.
+    -- ========================================================================
+    cfg.STREAM_HANDLER = {
+        enabled = true,
+        path = ".e-va-conf/stream_handler.lua",
+        -- [BACKPRESSURE] How long the core will PARK emission for a saturated
+        -- handler before giving up and continuing non-blocking forever.
+        max_wait_seconds = 30,
+        -- Seconds between on_drain() polls while parked (not a busy spin).
+        poll_interval = 0.05,
+    }
     -- [MSV6:episode-groups] non-MCP episode toolsets (entry tool opts in via manifest.ms.episode_group)
     cfg.EPISODE_GROUPS = {
         research = { tools = { "search", "read_file", "read_chunk", "outline" } },
