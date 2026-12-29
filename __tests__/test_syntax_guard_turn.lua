@@ -60,7 +60,9 @@ local function install_stubs()
     run_multi_stage_loop = function() error("MS loop must not run in this test") end,
     recover_from_empty_response = function() return nil end,
   })
-  put("agent.ms_router", { route = function()
+  put("agent.ms_router", {
+    storage_content = function(c) return c or "" end,
+    route = function()
     st.ms = st.ms + 1
     return nil
   end })

@@ -234,13 +234,12 @@ function M.run_agent_turn(agent_name, agent_cfg, turn, ctx, config, save_state)
         end
     end
 
-    -- [MSV7:ms-retain] Save assistant reasoning BEFORE MS routing so it survives ERROR.
-    local _ms_hist_content = content
-    if _ms_hist_content:find("||| COMMAND |||") then
-        local _idx = _ms_hist_content:find("||| COMMAND |||")
-        _ms_hist_content = _ms_hist_content:sub(1, _idx - 1)
-    end
-    _ms_hist_content = utils.trim(_ms_hist_content)
+    -- [MSV7:ms-retain] [MSV8:cmd-echo] Store the FULL assistant reply (reasoning + command
+    -- block) BEFORE MS routing so it survives ERROR. Stripping the block here made the agent
+    -- lose sight of what it had just invoked: history showed the reasoning, then an unexplained
+    -- [MULTI-STAGE RESULT]. The direct lane (context/command_flow.lua) already stores the full
+    -- raw content, so this restores parity.
+    local _ms_hist_content = require("agent.ms_router").storage_content(content)
     local _ms_saved_idx = nil
     if _ms_hist_content ~= "" then
         ctx:add_message(agent_name, "assistant", _ms_hist_content)
