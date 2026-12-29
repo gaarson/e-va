@@ -304,6 +304,46 @@ function M.get()
         -- Seconds between on_drain() polls while parked (not a busy spin).
         poll_interval = 0.05,
     }
+    -- ========================================================================
+    -- KEYBINDINGS: user-configurable keyboard interception.
+    --
+    -- Same extension mechanism as STREAM_HANDLER / custom commands: the feature
+    -- is OPTIONAL and INERT unless the user supplies
+    --     <PROJECT_ROOT>/.e-va-conf/custom_keybindings.lua
+    -- Without that file every key keeps its builtin meaning and behaviour is
+    -- byte-identical to having no such key at all.
+    --
+    --   * stream.trigger  — what aborts generation while a model is streaming.
+    --     'esc' (default, historical behaviour), 'ctrl+c', 'f12', or a chord /
+    --     double tap such as 'ctrl+d ctrl+d'. Applied by patcher_core before the
+    --     monitor thread starts reading tty bytes.
+    --   * stream.double_tap_ms — how long partial-match state survives between
+    --     keystrokes of a multi-token trigger. Bytes arriving later than this
+    --     discard the partial match, so an arrow-key ESC sequence can never
+    --     leave stale state that mis-fires the trigger afterwards.
+    --   * chat.allow_override — control bytes the interactive prompt may remap.
+    --     Everything else is PROTECTED (see key_registry.PROTECTED_BYTES):
+    --     Ctrl+C cancel, Ctrl+D submit, Enter/newline, Backspace, the ESC state
+    --     machine and the arrows/Home/End. Remapping those could brick the
+    --     prompt permanently, so they are rejected at registration time AND
+    --     defensively inside ui/input/parser.lua.
+    --
+    -- Overridable per project via .e-va-conf/config.lua. See
+    -- .e-va-conf/custom_keybindings.example.lua for a commented template.
+    -- ========================================================================
+    cfg.KEYBINDINGS = {
+        enabled = true,
+        path = ".e-va-conf/custom_keybindings.lua",
+        stream = {
+            -- Default reproduces today's behaviour exactly: a single ESC byte.
+            trigger = "esc",
+            double_tap_ms = 400,
+        },
+        chat = {
+            -- Advisory list only; enforcement lives in key_registry.PROTECTED_BYTES.
+            allow_override = { "ctrl+a", "ctrl+e", "ctrl+k", "ctrl+u", "ctrl+w", "ctrl+l" },
+        },
+    }
     -- [MSV6:episode-groups] non-MCP episode toolsets (entry tool opts in via manifest.ms.episode_group)
     cfg.EPISODE_GROUPS = {
         research = { tools = { "search", "read_file", "read_chunk", "outline" } },

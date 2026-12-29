@@ -5,6 +5,7 @@ luacov.stats.out
 .e-va_state_TEST_RUN.json
 .e-va-conf/*
 !.e-va-conf/stream_handler.example.lua
+!.e-va-conf/custom_keybindings.example.lua
 .env
 sandbox-workspace/test_*.txt
 sandbox-workspace/test_*.png

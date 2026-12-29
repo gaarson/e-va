@@ -1,5 +1,28 @@
 local logger = require("logger")
 local M = {}
+
+-- [KEYBINDINGS] Resolve the configured stream-time interrupt trigger.
+-- process_stream() receives no config argument, so the effective config is read
+-- defensively here: ANY failure (module missing, get() raising, key absent)
+-- yields nil and the C-side default ("esc") stays in force, which reproduces
+-- the historical behaviour exactly.
+-- @return string|nil trigger spec, number|nil timeout window (ms)
+local function configured_stream_trigger()
+    local ok_cfg, cfgmod = pcall(require, "config")
+    if not ok_cfg or type(cfgmod) ~= "table" or type(cfgmod.get) ~= "function" then
+        return nil
+    end
+    local ok, cfg = pcall(cfgmod.get)
+    if not ok or type(cfg) ~= "table" then return nil end
+    local kb = cfg.KEYBINDINGS
+    if type(kb) ~= "table" or kb.enabled == false then return nil end
+    local st = kb.stream
+    if type(st) ~= "table" then return nil end
+    local trigger = st.trigger
+    if type(trigger) ~= "string" or trigger == "" then return nil end
+    return trigger, tonumber(st.double_tap_ms)
+end
+
 function M.process_stream(stream, profile, provider, on_token_cb)
     local patcher_core = require("patcher_core")
     local cqueues = require("cqueues")
@@ -16,6 +39,22 @@ function M.process_stream(stream, profile, provider, on_token_cb)
     local last_activity_time = cqueues.monotime()
     local BUFFER_LIMIT = 65536 -- 64KB
     local last_parse_time = cqueues.monotime()
+    -- [KEYBINDINGS] Apply the user-configured interrupt trigger BEFORE the
+    -- monitor thread starts reading bytes. Both the function lookup and the
+    -- call are guarded: several specs stub patcher_core with only
+    -- setup/consume/teardown, and an older .so simply lacks this entry point.
+    do
+        local trigger, tap_ms = configured_stream_trigger()
+        if trigger and type(patcher_core.set_esc_trigger) == "function" then
+            local ok_set, applied = pcall(patcher_core.set_esc_trigger, trigger, tap_ms)
+            if not ok_set then
+                logger.warn("[STREAM] Could not apply interrupt trigger '" .. tostring(trigger)
+                    .. "': " .. tostring(applied))
+            elseif not applied and type(logger.debug) == "function" then
+                logger.debug("[STREAM] Interrupt trigger left at default (monitor already active)")
+            end
+        end
+    end
     if patcher_core.setup_esc_monitor then
         patcher_core.setup_esc_monitor()
     end
@@ -81,11 +120,25 @@ function M.process_stream(stream, profile, provider, on_token_cb)
         end
         local now = cqueues.monotime()
         last_activity_time = now
-        local esc_pressed = patcher_core.consume_esc and patcher_core.consume_esc()
+        -- [KEYBINDINGS] Prefer consume_key() (returns the NAME of the trigger
+        -- that fired); fall back to the boolean consume_esc() when the loaded
+        -- patcher_core predates it or a spec stubs only the old API.
+        local interrupt_name = nil
+        if type(patcher_core.consume_key) == "function" then
+            local ok_key, key_name = pcall(patcher_core.consume_key)
+            if ok_key and key_name then interrupt_name = tostring(key_name) end
+        elseif patcher_core.consume_esc and patcher_core.consume_esc() then
+            interrupt_name = "esc"
+        end
+        local esc_pressed = interrupt_name ~= nil
         local sigint_pressed = patcher_core.consume_sigint and patcher_core.consume_sigint()
         if esc_pressed or sigint_pressed then
             if esc_pressed then
-                logger.warn("Generation interrupted by ESC key.")
+                if interrupt_name and interrupt_name ~= "esc" then
+                    logger.warn("Generation interrupted by " .. interrupt_name .. ".")
+                else
+                    logger.warn("Generation interrupted by ESC key.")
+                end
             else
                 logger.warn("Generation forcefully interrupted by SIGINT (Ctrl+C).")
             end
