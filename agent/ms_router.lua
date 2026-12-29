@@ -22,6 +22,17 @@ function M.compute_initial_payload(profile, has_payload, payload_body)
       or ((profile.read_only or ((profile.policy or {}).max_steps or 1) > 1) and "")
       or nil
 end
+--- Content stored in history for the assistant turn that precedes a multi-stage episode.
+-- Pure function: no side effects, no external state.
+-- [MSV8:cmd-echo] Returns the reply byte-intact, only outer whitespace trimmed. The command
+-- block MUST be preserved: it is the agent's own record of what it invoked, and the
+-- [MULTI-STAGE RESULT] message that follows is meaningless without it. This mirrors the direct
+-- lane in context/command_flow.lua, which stores utils.trim(raw_content) including the block.
+-- @param content string|nil: raw assistant reply
+-- @return string: trimmed content, possibly empty
+function M.storage_content(content)
+  return utils.trim(content or "")
+end
 local function default_has_payload(args)
   return utils.trim(args or "") ~= ""
 end

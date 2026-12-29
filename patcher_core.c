@@ -186,8 +186,102 @@ static struct termios original_termios;
 static int termios_saved = 0;
 /* Pipe-based wakeup: write end used by teardown to unblock select() in monitor thread */
 static int wakeup_pipe[2] = {-1, -1};
+
+/* --- CONFIGURABLE STREAM-TIME INTERRUPT TRIGGER ---
+ * Default spec is "esc", which reproduces the historical behaviour exactly:
+ * a single 0x1B byte fires the interrupt. Users may override it through
+ * config.KEYBINDINGS.stream.trigger (e.g. "ctrl+c", "f12", "ctrl+d ctrl+d").
+ * A multi-token spec is matched as an ordered byte sequence whose partial
+ * state is discarded after esc_trigger_timeout_ms of silence, so arrow-key
+ * escape sequences can never leave stale bytes that mis-fire later. */
+#define ESC_TRIGGER_MAX_TOKENS 8
+#define ESC_TRIGGER_TIMEOUT_MS_DEFAULT 400
+
+static char esc_trigger_spec[64] = "esc";
+static char esc_trigger_name[64] = "esc";
+static unsigned char esc_trigger_bytes[ESC_TRIGGER_MAX_TOKENS] = { 0x1B };
+static size_t esc_trigger_len = 1;
+static volatile long esc_trigger_timeout_ms = ESC_TRIGGER_TIMEOUT_MS_DEFAULT;
+static volatile sig_atomic_t esc_key_hit = 0;
+
+static long mono_ms(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long)(now.tv_sec * 1000LL + now.tv_nsec / 1000000LL);
+}
+
+static void lower_tok(char *dst, size_t dst_sz, const char *src, size_t src_sz) {
+    size_t i;
+    if (dst_sz == 0) return;
+    for (i = 0; i < src_sz && i + 1 < dst_sz; i++) {
+        dst[i] = (char)tolower((unsigned char)src[i]);
+    }
+    dst[i] = '\0';
+}
+
+/* Map one symbolic token ("esc", "ctrl+c", "f12", "a", "5") to a raw byte.
+ * Returns 0 when the token is not understood. */
+static unsigned char token_to_byte(const char *tok, size_t len) {
+    char low[16];
+    lower_tok(low, sizeof(low), tok, len);
+    if (strcmp(low, "esc") == 0 || strcmp(low, "escape") == 0) return 0x1B;
+    if (strcmp(low, "enter") == 0 || strcmp(low, "return") == 0 || strcmp(low, "cr") == 0) return 0x0D;
+    if (strcmp(low, "tab") == 0) return 0x09;
+    if (strcmp(low, "space") == 0) return 0x20;
+    if (strcmp(low, "bs") == 0 || strcmp(low, "backspace") == 0) return 0x7F;
+    if (len == 6 && strncmp(low, "ctrl+.", 5) == 0) {
+        char c = low[5];
+        if (c >= 'a' && c <= 'z') return (unsigned char)(c - 'a' + 1);
+        if (c == '[') return 0x1B;
+        if (c == '\\') return 0x1C;
+        if (c == ']') return 0x1D;
+        if (c == '^') return 0x1E;
+        if (c == '_') return 0x1F;
+        return 0;
+    }
+    if (len == 1) {
+        char c = low[0];
+        if (c >= 'a' && c <= 'z') return (unsigned char)c;
+        if (c >= '0' && c <= '9') return (unsigned char)c;
+    }
+    /* Function keys are emitted by terminals as ESC sequences; not supported
+     * as a single-byte trigger, so they fall back to the default. */
+    return 0;
+}
+
+/* Parse a spec string into esc_trigger_bytes/esc_trigger_len/esc_trigger_name.
+ * On any error the previous (or default) spec is left untouched. */
+static void parse_trigger_spec(const char *spec) {
+    unsigned char bytes[ESC_TRIGGER_MAX_TOKENS];
+    size_t count = 0;
+    const char *p = spec;
+    if (!spec) return;
+    while (*p && count < ESC_TRIGGER_MAX_TOKENS) {
+        const char *start;
+        size_t len;
+        unsigned char b;
+        while (*p == ' ' || *p == '\t') p++;
+        start = p;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        len = (size_t)(p - start);
+        if (len == 0) break;
+        b = token_to_byte(start, len);
+        if (b == 0) return; /* unknown token: reject whole spec */
+        bytes[count++] = b;
+    }
+    if (count == 0) return;
+    memcpy(esc_trigger_bytes, bytes, count);
+    esc_trigger_len = count;
+    strncpy(esc_trigger_name, spec, sizeof(esc_trigger_name) - 1);
+    esc_trigger_name[sizeof(esc_trigger_name) - 1] = '\0';
+    strncpy(esc_trigger_spec, spec, sizeof(esc_trigger_spec) - 1);
+    esc_trigger_spec[sizeof(esc_trigger_spec) - 1] = '\0';
+}
+
 static void *esc_monitor_routine(void *arg) {
     (void)arg;
+    size_t match_idx = 0;
+    long match_last_ms = mono_ms();
     /* Open /dev/tty for direct terminal access, fallback to stdin */
     esc_tty_fd = open("/dev/tty", O_RDONLY);
     if (esc_tty_fd < 0) {
@@ -233,15 +327,28 @@ static void *esc_monitor_routine(void *arg) {
                 (void)read(wakeup_pipe[0], &dummy, 1);
                 break;
             }
-            /* Check tty for ESC key */
+            /* Check tty for the configured interrupt trigger */
             if (FD_ISSET(esc_tty_fd, &rfds)) {
                 unsigned char buf[16];
                 ssize_t n = read(esc_tty_fd, buf, sizeof(buf));
                 for (ssize_t i = 0; i < n; i++) {
-                    if (buf[i] == 0x1B) {
-                        /* ESC key detected */
-                        esc_flag = 1;
-                        goto done;
+                    long t = mono_ms();
+                    /* Stale partial match (e.g. an arrow-key ESC sequence that
+                     * did not complete): drop it instead of letting it linger. */
+                    if (match_idx > 0 && (t - match_last_ms) > esc_trigger_timeout_ms) {
+                        match_idx = 0;
+                    }
+                    match_last_ms = t;
+                    if (buf[i] == esc_trigger_bytes[match_idx]) {
+                        match_idx++;
+                        if (match_idx >= esc_trigger_len) {
+                            esc_flag = 1;
+                            esc_key_hit = 1;
+                            goto done;
+                        }
+                    } else {
+                        match_idx = 0;
+                        if (buf[i] == esc_trigger_bytes[0]) match_idx = 1;
                     }
                 }
             }
@@ -276,6 +383,7 @@ static int l_setup_esc_monitor(lua_State *L) {
     fcntl(wakeup_pipe[1], F_SETFL, fl | O_NONBLOCK);
     /* Start the ESC monitor thread */
     esc_flag = 0;
+    esc_key_hit = 0;
     esc_monitor_active = 1;
     int rc = pthread_create(&esc_thread_id, NULL, esc_monitor_routine, NULL);
     if (rc != 0) {
@@ -294,6 +402,33 @@ static int l_setup_esc_monitor(lua_State *L) {
 static int l_consume_esc(lua_State *L) {
     lua_pushboolean(L, esc_flag);
     esc_flag = 0;
+    return 1;
+}
+/* Override the stream-time interrupt trigger. Only accepted while the monitor
+ * is inactive, otherwise the running thread would see a half-updated spec.
+ * Optional second argument: partial-match timeout window in milliseconds. */
+static int l_set_esc_trigger(lua_State *L) {
+    const char *spec = luaL_optstring(L, 1, NULL);
+    long timeout = (long)luaL_optinteger(L, 2, esc_trigger_timeout_ms);
+    if (esc_monitor_active) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    if (spec) parse_trigger_spec(spec);
+    if (timeout > 0) esc_trigger_timeout_ms = timeout;
+    lua_pushboolean(L, 1);
+    return 1;
+}
+/* Like consume_esc but returns the NAME of the trigger that fired (or nil). */
+static int l_consume_key(lua_State *L) {
+    int hit = esc_key_hit;
+    esc_key_hit = 0;
+    esc_flag = 0;
+    if (hit) {
+        lua_pushstring(L, esc_trigger_name);
+    } else {
+        lua_pushnil(L);
+    }
     return 1;
 }
 static int l_teardown_esc_monitor(lua_State *L) {
@@ -322,6 +457,8 @@ static const struct luaL_Reg patcher_core_funcs[] = {
     {"consume_sigint", l_consume_sigint},
     {"setup_esc_monitor", l_setup_esc_monitor},
     {"consume_esc", l_consume_esc},
+    {"set_esc_trigger", l_set_esc_trigger},
+    {"consume_key", l_consume_key},
     {"teardown_esc_monitor", l_teardown_esc_monitor},
     {NULL, NULL}
 };

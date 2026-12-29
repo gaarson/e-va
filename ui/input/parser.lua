@@ -5,6 +5,35 @@
 local strings = require('utils.strings')
 local history = require('ui.input.history')
 
+-- [KEYBINDINGS] Optional user bindings for NON-PROTECTED control bytes.
+-- Loaded lazily and defensively: when the module is missing (specs stub it out)
+-- or raises, we simply fall through to the builtin branch chain below, so the
+-- default behaviour stays byte-identical.
+local function key_registry()
+    local ok, mod = pcall(require, 'key_registry')
+    if ok and type(mod) == 'table' then return mod end
+    return nil
+end
+
+--- Consult user keybindings for a raw control byte.
+-- Returns (action, consumed): the action string to honour
+-- ('redraw'|'submit'|'cancel'|...) plus whether the byte was consumed,
+-- or (nil, false) when nothing is bound / the byte is protected / the
+-- handler failed. A handler may consume a byte without an action
+-- ({ consumed = true }), which must suppress the builtin chain below.
+-- NEVER raises.
+local function user_binding_action(b, state, utf8, term_width)
+    local reg = key_registry()
+    if not reg or type(reg.dispatch_for_byte) ~= 'function' then return nil, false end
+    local ok, action, consumed = pcall(reg.dispatch_for_byte, b, state, utf8, term_width)
+    if not ok then return nil, false end
+    -- Defensive mirror of the registry's PROTECTED_BYTES: even a tampered
+    -- registry can never steal a byte the interactive prompt depends on.
+    if reg.PROTECTED_BYTES and reg.PROTECTED_BYTES[b] then return nil, false end
+    if type(action) ~= 'string' then action = nil end
+    return action, consumed == true
+end
+
 local M = {}
 
 function M.process_byte(state, b, utf8, term_width)
@@ -167,6 +196,16 @@ function M.process_byte(state, b, utf8, term_width)
         if b == 91 then state.esc_state = 2
         elseif b == 79 then state.esc_state = 2 end
         return nil
+    end
+
+    -- [KEYBINDINGS] User bindings win over the builtins for every byte that is
+    -- NOT engine-owned (see key_registry.PROTECTED_BYTES). With no user file
+    -- present this returns (nil, false) immediately and the chain below is
+    -- unchanged. A consumed byte with no action returns nil here, which
+    -- suppresses the builtin chain instead of falling through to it.
+    do
+        local action, consumed = user_binding_action(b, state, utf8, term_width)
+        if consumed then return action end
     end
 
     if b == 27 then  -- ESC

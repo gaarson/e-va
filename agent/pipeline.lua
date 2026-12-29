@@ -1,5 +1,6 @@
 local status_server = require("status_server")
 local ui = require("ui")
+local tty = require("ui.tty")
 local strings = require("utils.strings")
 local command_parser = require("ui.command_parser")
 local markers = require("protocol.markers") -- [AUDIT A1]
@@ -116,16 +117,13 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
             status_server.poll()
 
             if stage.mode == "interactive" then
-                -- [MSV11:resolve-agent] Resolution moved into M.resolve_target_agent (AUDIT.md A2).
-                -- The last_active_agent seeding is reproduced VERBATIM: the original code assigned
-                -- it BEFORE the if-chain ran, so it always captured the "ARCHITECT" default rather
-                -- than the resolved agent. That is a real defect -- handoff builds its memo from
-                -- config.AGENTS[last_active_agent], so interactive and pipe stages generate the
-                -- memo for ARCHITECT even when CODER did the work -- but correcting it changes
-                -- runtime behaviour and touches the handoff tests, which is outside this
-                -- refactoring wave. Left in place and flagged for whoever picks up A10.
-                last_active_agent = "ARCHITECT"
+                -- [MSV11:resolve-agent] Resolution lives in M.resolve_target_agent (AUDIT.md A2).
+                -- [DEFECT 3 FIX] Resolution now runs FIRST and last_active_agent is seeded from its
+                -- result. It used to be hardcoded to "ARCHITECT" before the if-chain, so the handoff
+                -- memo was always built from config.AGENTS["ARCHITECT"] even when another agent did
+                -- the work. Locked by agent/__tests__/test_pipeline_handoff_agent.lua.
                 local target_agent = M.resolve_target_agent(stage)
+                last_active_agent = target_agent
                 logger.info(string.format("[INTERACTIVE MODE] Hooked to agent: %s", target_agent))
                 ui.pipeline_ui.start_hitl_session(target_agent)
                 while true do
@@ -231,11 +229,12 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                 -- [PIPE-MODE] Autonomous start + interactive pause.
                 -- Phase 1: Agent runs autonomously (AUTO_LOOP).
                 -- Phase 2: Interactive pause — user controls stage transitions.
-                -- [MSV11:resolve-agent] Same extraction as the interactive branch (AUDIT.md A2);
-                -- the pre-resolution last_active_agent seeding is preserved verbatim there and
-                -- here alike. See the note in the interactive branch before changing either.
-                last_active_agent = "ARCHITECT"
+                -- [MSV11:resolve-agent] Same resolution helper as the interactive branch (AUDIT.md A2),
+                -- and same corrected precedence: resolve first, then seed last_active_agent from the
+                -- resolved agent so the handoff memo matches whoever actually ran. Keep both branches
+                -- in sync; see the note in the interactive branch.
                 local target_agent = M.resolve_target_agent(stage)
+                last_active_agent = target_agent
                 logger.info(string.format("[PIPE MODE] Executing agent: %s", target_agent))
                 -- PHASE 1: Autonomous execution
                 local sig = run_agent_turn_fn(target_agent, config.AGENTS[target_agent], turn, ctx, config, save_state)
@@ -262,6 +261,15 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                         os.exit(1)
                     end
                 end
+                -- [DEFECT 1 FIX] Phase 2 is gated on a real TTY. Without one, ui.pipeline_ui.get_user_input
+                -- -> ui.input.read_text reads the SAME stdin as agent/task.lua's run_pipe_mode loop and
+                -- steals the orchestrator's next task (and a stray blank line aborts with exit code 0).
+                -- Converted stages must never wait for user input between turns (docs/docker-pipe-etc.md).
+                if not tty.is_tty then
+                    logger.info(string.format("[PIPE] No TTY: skipping interactive pause for agent '%s'.", target_agent))
+                    stage_complete = true
+                end
+                if tty.is_tty then
                 -- PHASE 2: Interactive pause
                 ui.printer.banner("[PIPE PAUSE]", ui.colors.cyan)
                 ui.printer.line(string.format("Agent '%s' finished. Type /go to proceed, or send a message to continue.", target_agent))
@@ -340,6 +348,7 @@ function M.execute_pipeline(ctx, config, logger, run_agent_turn_fn, state_file)
                         ui.printer.line(string.format("[PIPE PAUSE] Agent '%s' finished. Type /go to proceed, or send a message to continue.", target_agent))
                     end
                     io.write("\n")
+                end
                 end
             elseif stage.mode == "parallel" then
                 -- [MSV4:parallel-fix] coroutines are synchronous here; correct done-accounting, no double decrement

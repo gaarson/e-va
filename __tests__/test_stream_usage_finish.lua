@@ -2,6 +2,10 @@
 local stream_mod = require("llm_handler.stream")
 local providers = require("llm_providers")
 local json = require("JSON")
+-- Snapshot the ambient module state so this mock cannot leak into suites that
+-- run after us: busted executes every file in ONE Lua state.
+local orig_preload_patcher_core = package.preload["patcher_core"]
+local orig_loaded_patcher_core = package.loaded["patcher_core"]
 package.preload["patcher_core"] = function()
     return {
         setup_esc_monitor = function() end,
@@ -46,6 +50,10 @@ describe("MSV5 stream usage + finish_reason", function()
                 consume_sigint = function() return false end
             }
         end
+    end)
+    after_each(function()
+        package.preload["patcher_core"] = orig_preload_patcher_core
+        package.loaded["patcher_core"] = orig_loaded_patcher_core
     end)
     it("provider requests include_usage only when streaming", function()
         local p = providers.get("openai")

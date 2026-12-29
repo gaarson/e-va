@@ -30,7 +30,9 @@ describe("ms save state", function()
         return "AUTO_LOOP"
       end,
     })
-    stub("agent.ms_router", { route = function(c)
+    stub("agent.ms_router", {
+      storage_content = function(c) return c or "" end,
+      route = function(c)
       if c:find("patch:", 1, true) then return { action = "run", multi_exec = {}, task_desc = "t", label = "L", intent_params = {} } end
       return nil
     end })

@@ -53,6 +53,22 @@ After the final stage completes, the pipeline wraps back to the **last interacti
 
 To ensure the highest quality for the user, some tools trigger a multi-stage pipeline (Intent → Generate → Review). When the system asks for an intent block, please comply precisely. All other tools execute directly. The `create_file` tool is subject to this review cycle in your configuration.
 
+### G. Config Layering & Precedence
+
+The effective configuration is built in exactly three steps, in this order:
+
+1. **Base config** — `config.lua`, function `M.get()`, builds the whole `cfg` table with every default value.
+2. **Project override** — `agent/config.lua:M.load_config(agent_home, project_root, utils)` DEEP-MERGES `<PROJECT_ROOT>/.e-va-conf/config.lua` OVER the base config.
+3. **Environment overrides** — `apply_env_overrides()` runs last and wins over both (API key, base URL, model).
+
+**PRACTICAL RULE**: ANY key present in the base `config.lua` is automatically overridable per project simply by writing that key in `.e-va-conf/config.lua`. No extra wiring, no registration step. This is why every extension point in Section 9 needs only a plain config key.
+
+Consequences for you as bootstrapper:
+
+* NEVER duplicate a base key unnecessarily in the generated `.e-va-conf/config.lua` — write only what actually differs or what the user asked for.
+* Any new capability can be exposed per project purely by adding a key to `.e-va-conf/config.lua`; do not invent parallel mechanisms.
+* `.e-va-conf/config.lua` is normally near-empty and holds only what the user genuinely needs. An empty file with a couple of commented examples is a healthy result, not a failure.
+
 ---
 
 ## 2. PHASE 1: DISCOVERY (Sequential / Autonomous)
@@ -157,6 +173,7 @@ Your final response before calling `task_complete` MUST include a structured sum
 - Do you want backups created before every mutation? (`CREATE_BACKUPS`)
 - Should the pipeline abort on first fatal error or continue with remaining tasks?
 - Any MCP servers you want integrated? (browser, filesystem, custom tools)
+- OPTIONAL: do you want the model's streamed output pushed to an external consumer while it generates (e.g. spoken aloud via TTS)? If yes, which command/service should receive it? (Reasoning/thinking tokens are ALWAYS excluded from such a tap — there is no option to include them.)
 
 ### 3.3 Exit Protocol
 
@@ -200,7 +217,9 @@ You MUST generate the following files:
 | `.e-va-conf/prompts/<agent>.md` | System prompt for EACH agent defined in config |
 | `.e-va-conf/custom_tools.lua` | **OPTIONAL** — only if Phase 2 confirmed a need for LLM-facing tools beyond the builtin set (Section 9.1) |
 | `.e-va-conf/custom_commands.lua` | **OPTIONAL** — only if Phase 2 confirmed a need for human-facing slash shortcuts (Section 9.2) |
-**HARD RULE**: Both extension files are OPTIONAL at runtime. NEVER scaffold them speculatively — generate them only after the user explicitly confirms the need during Phase 2 interrogation.
+| `.e-va-conf/stream_handler.lua` | **OPTIONAL** — only if Phase 2 confirmed a need to push streamed model output to an external consumer such as TTS (Section 9.3); alternatively just point `STREAM_HANDLER.path` at a file the user already owns |
+| `.e-va-conf/custom_keybindings.lua` | **OPTIONAL** — only if Phase 2 confirmed a need to remap chat-mode editing keys or change what aborts generation while streaming (Section 9.4); alternatively just set `KEYBINDINGS.stream.trigger` in config with NO Lua file at all |
+**HARD RULE**: All extension files are OPTIONAL at runtime. NEVER scaffold them speculatively — generate them only after the user explicitly confirms the need during Phase 2 interrogation.
 ### 4.2 Generation Rules
 
 1. **Config first**: Generate `config.lua` before any prompts. The prompts reference the agents defined in config.
@@ -380,6 +399,33 @@ return {
         cooldown_turns = 5,      -- Number of turns to wait before retrying the failed tool
         warning_message = true,  -- Whether to inject a warning message to the agent
     },
+
+    -- Stream Handler (user-supplied tap on the model's STREAMED output; see Section 9.3)
+    STREAM_HANDLER = {
+        enabled = true,                          -- false disables the feature entirely
+        path = ".e-va-conf/stream_handler.lua",  -- relative to PROJECT_ROOT; absolute paths bypass that
+    },   -- TEXT ONLY (reasoning never reaches the handler) | hooks MUST be non-blocking | missing file = feature disabled
+
+    -- Custom Keybindings (user-configurable keyboard interception; see Section 9.4)
+    KEYBINDINGS = {
+        enabled = true,                          -- false disables the feature entirely
+        path = ".e-va-conf/custom_keybindings.lua",  -- relative to PROJECT_ROOT; absolute paths bypass that
+        stream = {
+            -- What aborts generation while a model is streaming. Accepted tokens:
+            -- 'esc'/'escape', 'enter'/'return'/'cr', 'tab', 'space', 'bs'/'backspace',
+            -- 'ctrl+<char>' (a-z and [ \ ] ^ _) or a bare single char/digit. Space-separated
+            -- tokens form a sequence, e.g. "ctrl+d ctrl+d". FUNCTION KEYS ARE NOT SUPPORTED
+            -- (terminals emit them as ESC sequences); an unknown token rejects the WHOLE spec
+            -- and the previous/default trigger stays in force.
+            trigger = "esc",                     -- default reproduces the historical behaviour exactly
+            double_tap_ms = 400,                 -- partial-match window between keystrokes of a multi-token trigger
+        },
+        chat = {
+            -- ADVISORY documentation only — real enforcement lives in key_registry.PROTECTED_BYTES
+            allow_override = { "ctrl+a", "ctrl+e", "ctrl+k", "ctrl+u", "ctrl+w", "ctrl+l" },
+        },
+    },   -- INERT unless the path exists | PROTECTED bytes can never be remapped
+
     -- Non-MCP episode toolsets (an entry tool opts in via manifest.ms.episode_group)
     EPISODE_GROUPS = {
         research = { tools = { "search", "read_file", "read_chunk", "outline" } },
@@ -466,6 +512,8 @@ return {
 - **`use_selective_multi_stage`**: When true, tools listed in `multi_stage_tools` go through Intent → Generate → Review cycle. All other tools execute directly.
 - **`model_profiles`**: Exactly three profiles exist — `reasoning`, `coding`, `chat`. Pick `chat` for conversational agents (no recency block, no search digest, short history).
 - **`EPISODE_GROUPS`**: Named toolsets referenced by multi-stage episodes via `manifest.ms.episode_group`. Only add groups whose tools are actually registered.
+- **`STREAM_HANDLER`**: Deep-merged over the base config like every other key (Section 1.G), so a per-project override in `.e-va-conf/config.lua` alone is enough to enable or repoint it — no other file needs editing. Omitting the key entirely leaves the shipped defaults in place.
+- **`KEYBINDINGS`**: Also deep-merged (Section 1.G). `KEYBINDINGS.stream.trigger` can therefore be changed by writing that ONE key in `.e-va-conf/config.lua` — **no Lua file at all** is required to change what aborts generation while streaming. Omitting the whole key leaves the shipped defaults (`trigger = "esc"`, `double_tap_ms = 400`) in force, which reproduces the historical behaviour exactly. **`chat.allow_override` IS ADVISORY DOCUMENTATION ONLY** — nothing reads it as an allow-list; real enforcement lives in `key_registry.PROTECTED_BYTES`, so adding a protected name (`ctrl+c`, `ctrl+d`, `enter`, `backspace`, `esc`, arrows, `home`, `end`) there has NO effect whatsoever.
 - **Never emit a key that is not listed above.** See Section 5.1 for the blacklist of parameters that do not exist in the engine.
 ### 5.1 FORBIDDEN / NON-EXISTENT PARAMETERS (BLACKLIST)
 The keys below have been documented in older versions of this prompt but have **NO ENGINE CONSUMER**. Nothing in the Lua codebase ever reads them. Emitting them into a generated `config.lua` produces dead configuration that silently does nothing — it makes the bootstrap non-deterministic and misleads the user into believing a behavior is active.
@@ -597,17 +645,17 @@ new_line
 
 **MUC RULE**: The `SEARCH` block MUST include 1-2 lines of unchanged surrounding code to ensure a unique match. Omitting this causes "AMBIGUOUS MATCH" errors.
 ---
-## 9. EXTENSION POINTS: CUSTOM TOOLS & CUSTOM COMMANDS
-The engine exposes TWO optional, user-extensible files under `.e-va-conf/`. Neither is generated by default. Offer them in Phase 2 **only** when the user genuinely needs behaviour the builtin toolset cannot provide.
-| Aspect | `.e-va-conf/custom_tools.lua` | `.e-va-conf/custom_commands.lua` |
-|--------|-------------------------------|----------------------------------|
-| **File** | `.e-va-conf/custom_tools.lua` | `.e-va-conf/custom_commands.lua` |
-| **Audience** | Machine-facing (the LLM) | Human-facing (the operator) |
-| **Invoked as** | A COMMAND block: `\|\|\| COMMAND \|\|\|` / `tool:args` / `\|\|\| END_COMMAND \|\|\|` | A slash token typed at the prompt, e.g. `/deploy prod` |
-| **Registry** | `tool_registry.lua` | `command_registry.lua` |
-| **Loaded at** | `agent/init.lua` step 4 | `agent/init.lua` step 4.5 |
-| **Needs a config entry** | YES — the tool name must appear in the owning agent's `allowed_tools` | NO — no config entry of any kind |
-| **Visible to the LLM** | YES — rendered into the tool manifest | NO — never shown to the LLM |
+## 9. EXTENSION POINTS: CUSTOM TOOLS, CUSTOM COMMANDS, THE STREAM HANDLER & KEYBINDINGS
+The engine exposes FOUR optional, user-extensible files under `.e-va-conf/`. None is generated by default. Offer them in Phase 2 **only** when the user genuinely needs behaviour the builtin toolset cannot provide.
+| Aspect | `.e-va-conf/custom_tools.lua` | `.e-va-conf/custom_commands.lua` | `.e-va-conf/stream_handler.lua` | `.e-va-conf/custom_keybindings.lua` |
+|--------|-------------------------------|----------------------------------|---------------------------------|-------------------------------------|
+| **File** | `.e-va-conf/custom_tools.lua` | `.e-va-conf/custom_commands.lua` | `.e-va-conf/stream_handler.lua` | `.e-va-conf/custom_keybindings.lua` |
+| **Audience** | Machine-facing (the LLM) | Human-facing (the operator) | Machine-facing sink (an external consumer such as TTS) | Human-facing (the operator's keyboard) |
+| **Invoked as** | A COMMAND block: `\|\|\| COMMAND \|\|\|` / `tool:args` / `\|\|\| END_COMMAND \|\|\|` | A slash token typed at the prompt, e.g. `/deploy prod` | Not invoked by anyone — the engine PUSHES streamed text into it | A raw control byte pressed at the interactive prompt, or the configured trigger during streaming |
+| **Registry** | `tool_registry.lua` | `command_registry.lua` | none (wraps `utils.stream_token_printer`) | `key_registry.lua` |
+| **Loaded at** | `agent/init.lua` step 4 | `agent/init.lua` step 4.5 | `agent/init.lua` step 4.6 | `agent/init.lua` step 4.55 |
+| **Needs a config entry** | YES — the tool name must appear in the owning agent's `allowed_tools` | NO — no config entry of any kind | YES — `STREAM_HANDLER.path` (optional; has a default) | PARTIAL — never an `allowed_tools` entry, but `KEYBINDINGS.path` and `KEYBINDINGS.stream.trigger` are read |
+| **Visible to the LLM** | YES — rendered into the tool manifest | NO — never shown to the LLM | NO — invisible to the LLM manifest | NO — invisible to the LLM manifest |
 ### 9.1 Custom Tools — `.e-va-conf/custom_tools.lua`
 The file **MUST return a FUNCTION**. The loader (`agent/custom_tools.lua`) calls it as:
 ```lua
@@ -660,7 +708,106 @@ end
 **RESERVED NAMES — HARD RULE**: registration is refused for `/go`, `/back`, `/exit`, `/quit`, `/status`, `/help`, `/messages`, `/discard`, `/mode`. The engine owns their semantics.
 **Safety**: every handler invocation is wrapped in `pcall`, so a raising handler cannot crash the pipeline — the error becomes a failed result carrying an `ERROR` message. A malformed entry in the declarative table is skipped individually and never aborts the remaining entries. Duplicate names log a warning and overwrite.
 Registered commands appear automatically under a **Custom commands** heading in `/help`, in both interactive and pipe mode.
-### 9.3 Failure Modes To Avoid
+### 9.3 Stream Handler — `.e-va-conf/stream_handler.lua`
+A user-supplied tap on the model's **streamed** output. Implemented in `agent/stream_handler.lua`, wired at `agent/init.lua` **step 4.6**. Every token printer created after startup is wrapped, so assistant text is forwarded to the handler *while generation continues*. Primary use case: pipe sentences to a TTS service and speak them live.
+**Shape**: the file returns a TABLE, or a FUNCTION returning a table. Hooks that are present but not functions are dropped with a warning rather than failing the load.
+| Hook | Signature | Fires when |
+|------|-----------|------------|
+| `on_start` | `on_start()` | Lazily, on the FIRST text token of a response (not at construction) |
+| `on_chunk` | `on_chunk(text, agent_name)` | Once per final-text fragment. MAY return `false` to request parking (see below) |
+| `on_drain` | `on_drain(agent_name)` | Polled repeatedly while parked; truthy = caught up, falsy = still busy |
+| `on_finish` | `on_finish()` | After the stream ends / the printer is flushed, AFTER the final drain wait |
+| `on_tool_call` | `on_tool_call(call, ctx)` | **RESERVED / INERT** — not wired into command execution yet |
+**TEXT ONLY**: reasoning and thinking tokens NEVER reach the handler. The core strips the reasoning regions itself, including thinking-tag boundaries split across two tokens. There is no setting to change this.
+**Chunks are fragments, not sentences** — `"Hello"`, `" world"`, `"!"`. Accumulate until a sentence boundary before handing anything to a slow consumer.
+**HARD RULE — NON-BLOCKING**: hooks run SYNCHRONOUSLY on the streaming path. A consumer that lags behind generation (TTS!) MUST queue internally via its own process, thread or coroutine and return immediately. Sleeping INSIDE a hook stalls the whole stream. The ONLY sanctioned way to make the core wait is the declared `on_drain` contract below — never `os.sleep`/`socket.sleep` inside `on_chunk`. Errors raised inside hooks are `pcall`'d and logged — they never crash the agent and never abort the stream.
+
+**BACKPRESSURE (OPT-IN PARKING)** — how you make the pipeline WAIT for TTS instead of racing ahead of it:
+* `on_chunk(text, agent_name)` may RETURN a value. Returning `false` (or `{ block = true }`) means *"I am saturated, stop feeding me"*. Any other return (`nil`, `true`) keeps the classic fire-and-forget behaviour exactly.
+* While parked the core calls `on_drain(agent_name)` every `poll_interval` seconds and resumes emitting as soon as it returns truthy. Text arriving meanwhile is queued, never dropped, and replayed in arrival order.
+* **Parking affects ONLY the handler tap.** The base printer keeps printing, so the terminal UI NEVER freezes while the agent waits.
+* **Safety cap**: total parked time per response is bounded by `max_wait_seconds`; afterwards ONE warning is logged and the tap stays permanently non-blocking. It can never deadlock the pipeline. An `on_drain` that raises is treated as *ready* and logged.
+* `flush()` performs one FINAL bounded drain wait after the base flush and before `on_finish` — that is precisely what makes the next pipeline step wait for the last sentence to finish being spoken.
+* With neither a blocking `on_chunk` nor an `on_drain`, the entire path is inert: zero extra calls, zero sleeps, identical output ordering.
+**MISSING FILE = FEATURE DISABLED**: `loadfile` returns nil silently, `install()` leaves `utils.stream_token_printer` untouched, and behaviour is byte-identical to before the module existed. A file that EXISTS but fails to compile logs an error loudly (deliberately distinguished from the absent case).
+**NO CONFIG WIRING BEYOND THE KEY**: it is not a tool, appears in no manifest, and needs NO `allowed_tools` entry — exactly like custom commands.
+Config snippet (defaults; override only what changes):
+```lua
+STREAM_HANDLER = {
+    enabled = true,
+    path = ".e-va-conf/stream_handler.lua",
+    max_wait_seconds = 30,   -- cap on how long the core parks for the handler
+    poll_interval = 0.05,    -- seconds between on_drain polls while parked
+},
+```
+Both timing keys are read defensively (`tonumber`, junk/negative values fall back to the defaults).
+Minimal working example — accumulate to a sentence boundary, hand off to a background process, return immediately:
+```lua
+local M = {}
+local pending, child = "", nil
+
+function M.on_start()
+    pending = ""
+    child = io.popen("espeak -q --stdin 2>/dev/null", "w")  -- long-lived speaker
+end
+
+function M.on_chunk(text)
+    pending = pending .. text
+    local s, e = pending:find("[%.%?!]")                    -- sentence boundary?
+    if s and child then
+        pcall(function() child:write(pending:sub(1, e) .. "\n") end)
+        pending = pending:sub(e + 1)
+    end
+    -- never wait for audio: return now
+end
+
+function M.on_finish()
+    if child then pcall(function() child:close() end) end
+    child, pending = nil, ""
+end
+
+return M
+```
+A commented, fuller template ships at `.e-va-conf/stream_handler.example.lua` — deliberately NOT named `stream_handler.lua`, so it is never auto-loaded. Spec coverage lives in `agent/__tests__/test_stream_handler.lua`.
+### 9.4 Custom Keybindings — `.e-va-conf/custom_keybindings.lua`
+User-configurable **keyboard interception**. Implemented by `key_registry.lua` (repo root, sibling of `command_registry.lua`) and loaded by `agent/custom_keybindings.lua`, wired at `agent/init.lua` **step 4.55**. Never shown to the LLM and never an `allowed_tools` entry.
+**TWO INDEPENDENT SURFACES — do not conflate them**:
+1. **CHAT MODE** — editing keys at the interactive prompt. This is what the Lua file controls: `ui/input/parser.lua` consults the registry BEFORE its hardcoded control-byte chain.
+2. **STREAM TIME** — what aborts generation while a model is streaming. This is **DECLARATIVE ONLY**, via `KEYBINDINGS.stream.trigger` in config. A `custom_keybindings.lua` entry can NEVER change it; no Lua file is needed for this surface at all.
+**OVERRIDABLE CHAT BINDINGS — EXACTLY SIX.** These are the only bytes with a symbolic name mapping (`key_registry.NAME_TO_BYTE`); anything else falls through to the builtin branch:
+| Binding | Byte | Builtin behaviour being replaced |
+|---------|------|----------------------------------|
+| `ctrl+a` | 1 | beginning of line |
+| `ctrl+e` | 5 | end of line |
+| `ctrl+k` | 11 | kill to end of line |
+| `ctrl+l` | 12 | force a full redraw |
+| `ctrl+u` | 21 | clear the whole line |
+| `ctrl+w` | 23 | delete previous word |
+**PROTECTED — MAY NEVER BE REMAPPED**: Ctrl+C cancel, Ctrl+D submit, Enter/newline, Backspace, the ESC state machine, arrows Up/Down/Left/Right, Home, End. Registration is refused with `logger.error` AND `ui/input/parser.lua` refuses them defensively, because stealing any of them could brick the interactive prompt permanently. Enforcement lives in `key_registry.PROTECTED_BYTES` — `chat.allow_override` in config is advisory documentation only and unlocks nothing.
+**Shape (a) — imperative.** Return a FUNCTION called as `fn(registry, utils, config, logger)`, registering via `registry.register(name, description, usage, handler)`. `description` is a **REQUIRED string**; `usage` defaults to the name when omitted. The handed-over registry is a counting proxy around the real one.
+**Shape (b) — declarative.** Return a TABLE mapping name to either a bare handler function or a table using `desc` or `description`, `usage`, and `handler` or `exec` or `fn`. Entries are processed in **SORTED** name order, so duplicate-overwrite outcome is deterministic. One malformed entry is skipped individually and never aborts the rest.
+**Handler contract**: `handler(ctx)` returns an action STRING — `'redraw'`, `'submit'`, `'cancel'`, `'start_paste'`, `'end_paste'`; any other string is dropped with a warning and no action is taken. Return `nil` to leave the builtin behaviour in effect, or a table `{ action = ..., consumed = true }` where `consumed` suppresses the builtin fallback even without an action. `ctx` is `{ byte, name, state, utf8, term_width }`: `state.cur_line` / `state.cur_pos` are the live cursor, and `utf8` provides `char_count`, `insert_char_at`, `remove_char_at`, `delete_word_before`, `byte_pos_of_char`.
+**SAFETY**: every handler invocation is wrapped in `pcall`. A raising binding logs the error and execution falls back to the builtin branch for that byte — it can never crash the pipeline. Duplicate names log a warning and overwrite.
+**MISSING FILE = FEATURE DISABLED**: absent file means zero registrations, one debug line at most, and behaviour byte-identical to before the module existed. A file that EXISTS but fails to compile logs an error loudly (deliberately distinguished from the absent case).
+Minimal working example — make Ctrl+W delete to the start of the line instead of one word:
+```lua
+return function(registry, utils, config, logger)
+    registry.register(
+        "ctrl+w",
+        "Delete to start of line",
+        nil,
+        function(ctx)
+            ctx.state.cur_line = string.sub(ctx.state.cur_line, 1,
+                ctx.utf8.byte_pos_of_char(ctx.state.cur_line, ctx.state.cur_pos) - 1)
+            ctx.state.cur_pos = 1
+            return "redraw"
+        end
+    )
+end
+```
+**C-SIDE CAVEAT (stream trigger)**: while a model streams, the monitor thread swallows **ALL** tty bytes — nothing else reads stdin then. A multi-token spec therefore accumulates partial matches in a small buffer that is discarded after `double_tap_ms` of silence, so an arrow-key ESC sequence cannot leave stale state that mis-fires the trigger later. Accepted tokens are `esc`/`escape`, `enter`/`return`/`cr`, `tab`, `space`, `bs`/`backspace`, `ctrl+<char>` (a-z and `[ \ ] ^ _`) or a bare single char/digit. **FUNCTION KEYS ARE NOT SUPPORTED** as a single-byte trigger — terminals emit them as ESC sequences — and an unknown token rejects the WHOLE spec, leaving the previous/default trigger in force. `set_esc_trigger` is refused while the monitor is already active.
+A commented, fuller template ships at `.e-va-conf/custom_keybindings.example.lua` — deliberately NOT named `custom_keybindings.lua`, so it is never auto-loaded. Spec coverage lives in `__tests__/test_key_registry.lua`.
+### 9.5 Failure Modes To Avoid
 | Mistake | Consequence |
 |---------|-------------|
 | Returning a TABLE from `custom_tools.lua` | Silently ignored — zero tools registered, no error logged |
@@ -668,9 +815,20 @@ Registered commands appear automatically under a **Custom commands** heading in 
 | Naming a command without a leading slash | Rejected by the registry |
 | Shadowing a reserved name | Refused; the builtin keeps working |
 | Expecting a custom command to reach the LLM | It never does — commands are human-facing only |
-### 9.4 Phase 3 Rules For These Files
-1. Generate them **ONLY** after the user explicitly confirms the need in Phase 2.
+| Sleeping inside a stream-handler hook | Stalls the entire generation stream — use `on_drain` instead |
+| Returning `false` from `on_chunk` without defining `on_drain` | Nothing to wait for; the flag clears immediately and text flows on |
+| Expecting parking to freeze the terminal | It never does — only the handler tap is held back |
+| Expecting reasoning in `on_chunk` | Impossible by design — thinking tokens are stripped by the core |
+| Registering a PROTECTED binding (`ctrl+c`, `ctrl+d`, `enter`, `backspace`, `esc`, arrows, `home`, `end`) | Refused with `logger.error`; the builtin keeps working |
+| Expecting `chat.allow_override` in config to unlock a protected byte | Advisory only — enforcement is `key_registry.PROTECTED_BYTES`, which has no effect on it |
+| Returning an arbitrary string from a keybinding handler | Dropped with a warning; no action is taken |
+| Expecting a `custom_keybindings.lua` entry to change the STREAM-TIME interrupt | Impossible — that is `KEYBINDINGS.stream.trigger` only |
+| Setting `stream.trigger` to a function key such as `f12` | Terminals emit it as an ESC sequence; unsupported as a single-byte trigger, so the default stays in force |
+### 9.6 Phase 3 Rules For These Files
+1. Generate them **ONLY** after the user explicitly confirms the need in Phase 2 — the stream handler and the keybindings file included.
 2. After writing `custom_tools.lua`, add every registered tool name to the relevant agents' `allowed_tools`.
-3. Verify both files are syntactically valid Lua before calling `task_complete` — for example with `luac5.4 -p`, or `lua5.4 -e` asserting that `loadfile` succeeds.
+3. Verify all generated files are syntactically valid Lua before calling `task_complete` — for example with `luac5.4 -p`, or `lua5.4 -e` asserting that `loadfile` succeeds.
 4. Never emit a reserved command name.
-5. Report their presence, or their deliberate absence, in the `[PHASE3_COMPLETE]` summary.
+5. A generated `stream_handler.lua` MUST be syntactically valid Lua AND non-blocking: no `sleep`, no read that waits for audio, no unbounded synchronous work inside a hook.
+6. Report the presence — or the deliberate absence — of each of the FOUR extension files in the `[PHASE3_COMPLETE]` summary.
+7. A generated `custom_keybindings.lua` MUST NOT attempt to remap any protected binding, and MUST return either a function or a table — never anything else (any other return value registers zero bindings).
